@@ -1,7 +1,1 @@
-{
-  "app": "ysxm",
-  "version": "1.0.2",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/ysxm-v1.0.2.zip",
-  "sha256": "13f5292f215468e3e5e96cb521d3f061d8faf36fd357e0bfbf0bad4f8ea4b6bc",
-  "notes": "v1.0.2：取餐日期只列今天起 7 天內（跳過週日公休）；取餐時段 15 分鐘一格，只顯示未來的時段（今天只給 ≥ 現在＋30 分鐘的時段）；全部時間按台北時間計算；海鮮／蝦類選項改名「蝦換肉」（把蝦換成肉）。"
-}
+{"app":"ysxm","notes":"v1.0.3：日式 UI 大改版——客人頁＋後台換成朱紅／米白／炭黑／金的日式配色，新 hero＋印章、吸頂分類導覽、招牌／人氣徽標、底部懸浮購物車條；功能、價格、菜名、取餐規則全部不變。","sha256":"64ec99b8b88b42cd113b669048d6ab76cba9f0d55fc8565c238e8e5e13b9071e","version":"1.0.3","zipUrl":"https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/ysxm-v1.0.3.zip"}
