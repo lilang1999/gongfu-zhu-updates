@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.8",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.8.zip",
-  "sha256": "3f14905b77073b53e8c16b6b3c39598db7b5b2fb39cc0677e6ab04f0e3d2cb88",
-  "notes": "短信回复全号码支持：发短信的号码校验原来只放 7~15 位，10086（5 位）被拦、弹“号码或内容不对”；且目标号码无条件补 +86，会把 10086 变成 +8610086，网关发不出去。本版放行短号（10086/10010/95588）、106 长号、手机号、国际号（4~20 位），只有 11 位手机号才补 +86，短号和 106 长号原样发；收件人框提示也加上 10086。拨号、通话、短信收发、IP 识别都没动。"
+  "version": "1.2.9",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.9.zip",
+  "sha256": "a564781912fba26e57c5b82ba8c58b6f2752fc1130638c9a7e3fa9ad38ff07a2",
+  "notes": "来电接不到的修法：网关发来的来电 INVITE 的 Request-URI 不一定是 +86 开头（裸号 18808580109、0086 号、座机、10086 短号、国际号都可能来），[gateway-incoming] 原来只有 _+86X.，这些号码找不到分机，Asterisk 回 404，来电直接忙音。本版补 _X.（任何数字开头）和 _+X.（任何 + 开头，不止 +86），三条的 Dial 目标一样（同时振 Linphone + 网页电话）；另加启动自愈，线上 extensions.conf 里缺兜底分机时只在 [gateway-incoming] 段内补上，短信段一个字不动，dialplan reload 就生效。外呼、短信、IP 识别都没动。"
 }
