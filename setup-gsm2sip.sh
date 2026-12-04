@@ -69,7 +69,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.1.8"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.1.9"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -350,14 +350,25 @@ exten => _+86X.,1,NoOp(Inbound GSM call for ${EXTEN} from ${CALLERID(num)})
 [internal]
 ; iPhone / 网页电话外呼：经 GSM 网关打出去。
 ; X-GSM-Forward 告诉网关要拨哪个号。
+; v1.1.9：外呼拨号串必须是 PJSIP/号码@网关（user@endpoint），不能写
+; PJSIP/网关/号码——斜杠后面那段在 chan_pjsip 里是 AOR 名，不是被叫号。
+; 写成 PJSIP/lilang888/+8618808580108 时，Asterisk 去找一个叫
+; "+8618808580108" 的 AOR，找不到就把这串当 URI 去建 dialog，
+; "+8618808580108" 不是合法 SIP URI（没 scheme、没 host），建 dialog
+; 失败 → cause 3 No route to destination → 主叫听到 404，网关那边连
+; INVITE 都收不到（Asterisk 20.6.0 chan_pjsip.c request() +
+; res_pjsip_session.c ast_sip_session_create_outgoing +
+; res_pjsip.c ast_sip_create_dialog_uac 已核对）。号码里的 + 是无辜的：
+; user@endpoint 形式下 +86 照样进 Request-URI，网关也认（它先读
+; X-GSM-Forward，Request-URI 里 +86 开头的号码也算可拨）。
 exten => _+86X.,1,NoOp(Outbound via GSM gateway to ${EXTEN})
  same => n,Set(PJSIP_HEADER(add,X-GSM-Forward)=${EXTEN})
- same => n,Dial(PJSIP/__GW_USER__/${EXTEN},60,tT)
+ same => n,Dial(PJSIP/${EXTEN}@__GW_USER__,60,tT)
  same => n,Hangup()
 ; 0 开头的国内号也行，自动补 +86
 exten => _0X.,1,NoOp(Outbound via GSM gateway to ${EXTEN})
  same => n,Set(PJSIP_HEADER(add,X-GSM-Forward)=+86${EXTEN:1})
- same => n,Dial(PJSIP/__GW_USER__/+86${EXTEN:1},60,tT)
+ same => n,Dial(PJSIP/+86${EXTEN:1}@__GW_USER__,60,tT)
  same => n,Hangup()
 ; 内部分机互打
 exten => __IPHONE_USER__,1,Dial(PJSIP/__IPHONE_USER__,30,tT)
@@ -372,16 +383,23 @@ exten => *43,1,Answer()
 [sms-incoming]
 ; 网关 -> 服务器：MESSAGE 的 Request-URI 是 SIM 号码。
 ; 存一份到文件（控制台读），再转发给 iPhone 和网页电话。
+; v1.1.9：MessageSend 的 destination 必须带 pjsip: 前缀（tech 名是小写
+; pjsip，精确匹配；写 PJSIP/ 没冒号，tech 名就变成整串，报
+; INVALID_PROTOCOL，连 PJSIP 层都到不了）。号码用 PJSIP/号码@网关
+; 形式：pjsip: 前缀剥掉后剩下 PJSIP/号码@网关，Asterisk 按
+; PJSIP/user@endpoint 解析，用网关联系人的 host 组出
+; sip:+86...@网关地址；只写 PJSIP/网关/号码会被当成 endpoint/aor，
+; 找不到那个 AOR 就拼出没 host 的 sip:+86...，发不出去。
 exten => _+86X.,1,NoOp(Incoming SMS for ${EXTEN} from ${MESSAGE(from)})
  same => n,System(/usr/bin/python3 /usr/local/bin/sms-store.py "${EXTEN}" "${MESSAGE(from)}" "${MESSAGE(body)}")
- same => n,MessageSend(PJSIP/__IPHONE_USER__,${MESSAGE(from)},${MESSAGE(body)})
- same => n,MessageSend(PJSIP/101,${MESSAGE(from)},${MESSAGE(body)})
+ same => n,MessageSend(pjsip:__IPHONE_USER__,${MESSAGE(from)},${MESSAGE(body)})
+ same => n,MessageSend(pjsip:101,${MESSAGE(from)},${MESSAGE(body)})
  same => n,Hangup()
 
 [sms-out]
 ; iPhone / 网页电话 -> 网关：MESSAGE 的 Request-URI 就是收件人号码。
 exten => _+86X.,1,NoOp(Outgoing SMS to ${EXTEN} from ${MESSAGE(from)})
- same => n,MessageSend(PJSIP/__GW_USER__/${EXTEN},${MESSAGE(from)},${MESSAGE(body)})
+ same => n,MessageSend(pjsip:PJSIP/${EXTEN}@__GW_USER__,${MESSAGE(from)},${MESSAGE(body)})
  same => n,Hangup()
 EXT_EOF
 # extensions.conf 模板里的账号占位符也在这里注入（拨号规则里的网关和 iPhone
@@ -2012,6 +2030,9 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     if (num.charAt(0) === '*' || num.charAt(0) === '#') return num;
     if (/^\d{2,4}$/.test(num)) return num;
     if (num.charAt(0) === '+') return num;
+    // v1.1.9：00 是国际冠码，00 + 国家码 + 号码 = +国家码 + 号码。
+    // 以前只去一个 0，008618808580108 会被拼成 +8608618808580108（多一个 86）。
+    if (num.indexOf('00') === 0) return '+' + num.slice(2);
     return '+86' + num.replace(/^0/, '');
   }
   // v1.1.7：把呼叫失败的原因打出来。以前 failed 只显示“呼叫失败”，

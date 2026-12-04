@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.8",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.8.zip",
-  "sha256": "44517a3817bfe34986251827bd12e98f1b637c9e1ed6d5fcb4cd4b10e7ff6dce",
-  "notes": "修网页电话接通了没声音的真根因：页面根本没有 <audio>，JsSIP 收到远端 RTP 流也没地方放——*43 回声其实回来了，浏览器就是不放出来。现在远端流挂到 <audio id=\"remoteAudio\" autoplay playsinline> 上播出来（去电、来电都接；iOS 点“拨打”时先解锁一次，接通后再播一次）。另：上次呼叫现在写清拨的是哪个号码；诊断里分机状态的解析修了（pjsip show endpoints 的输出是“Endpoint: 101/101 … Not in use”，状态和名字在同一行，旧正则非要名字后换行，三个分机永远显示“没找到”）；呼叫失败的原因也修了：JsSIP 电话 failed 事件里没有 e.response，应答在 e.message 里（已对 JsSIP 3.10.1 源码验证），以前 404 也走到“没收到服务器回音”，现在能正确显示 SIP 404。"
+  "version": "1.1.9",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.9.zip",
+  "sha256": "34a034184c68584d7012e5cdaf88a9c02128da8ccd60abd9d83fce45cacca703",
+  "notes": "修外呼真号码永远 404 的真根因：拨号规则写的是 Dial(PJSIP/lilang888/+8618808580108)，但斜杠后面那段在 chan_pjsip 里是 AOR 名，不是被叫号——Asterisk 去找一个叫 \"+8618808580108\" 的 AOR，找不到就把这串当 URI 去建 dialog，它不是合法 SIP URI（没 scheme、没 host），建 dialog 失败 → cause 3 No route to destination → 主叫听到 404，网关连 INVITE 都收不到（已对 Asterisk 20.6.0 源码核对）。号码里的 + 是无辜的，去掉 + 也一样失败；正确写法是 PJSIP/号码@网关（user@endpoint），+86 照样进 Request-URI。现在 _+86X. 和 _0X. 都改成这种写法，X-GSM-Forward 头还是完整 +86 号码。顺手修了短信：MessageSend 必须写 pjsip: 前缀（tech 名是小写 pjsip 精确匹配，写 PJSIP/ 没冒号会报 INVALID_PROTOCOL），号码同样用 PJSIP/号码@网关形式；来电短信转发也改成 pjsip: 前缀。另：拨号盘 00 开头现在按国际冠码处理（0086... → +86...，以前只去一个 0 会拼出 +86086...）。"
 }
