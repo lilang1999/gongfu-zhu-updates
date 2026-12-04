@@ -69,7 +69,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.1.7"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.1.8"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -1800,6 +1800,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   <div class="card">
     <h2>电话（网页电话，分机 101）</h2>
     <div id="callStatus">未注册</div>
+    <audio id="remoteAudio" autoplay playsinline style="display:none"></audio>
     <div id="wsDiagLine" style="font-size:12px;color:#666;margin:4px 0">WS 地址：—</div>
     <input id="dialNum" placeholder="要拨的号码，如 +86138xxxxxxxx 或 138xxxxxxxx">
     <div class="pad" id="pad"></div>
@@ -1859,6 +1860,70 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   var diagLineEl = document.getElementById('wsDiagLine');
   function setStatus(t){ statusEl.textContent = t; }
   function setDiag(t){ if (diagLineEl) diagLineEl.textContent = t; }
+  // v1.1.8：远端声音。以前页面根本没有 <audio>，JsSIP 收到远端 RTP
+  // 流也没地方放——*43 的回声其实回来了，浏览器就是不放出来，所以
+  // “通话中：*43”却一点声音没有。现在把远端流挂到 <audio> 上播出来。
+  // JsSIP 3.10.1 自己不接远端流（它只建 RTCPeerConnection，不管
+  // ontrack/addstream），所以页面必须自己接：session.connection 是
+  // 公开的 RTCPeerConnection（JsSIP 源码里的 getter），通话建好时
+  // session 还会发一个 peerconnection 事件。
+  var remoteAudioEl = document.getElementById('remoteAudio');
+  function playRemoteAudio(){
+    if (!remoteAudioEl) return;
+    try {
+      var p = remoteAudioEl.play();
+      if (p && p.catch) p.catch(function(){});
+    } catch (e) {}
+  }
+  function attachRemoteStream(stream){
+    if (!stream || !remoteAudioEl) return;
+    try { remoteAudioEl.srcObject = stream; } catch (e) { return; }
+    playRemoteAudio();
+  }
+  function wireRemoteAudio(sess){
+    if (!sess || sess._remoteAudioWired) return;
+    sess._remoteAudioWired = true;
+    var attached = false;
+    function attach(){
+      if (attached) return;
+      var pc = null;
+      try { pc = sess.connection || null; } catch (e) {}
+      if (!pc) return;
+      attached = true;
+      function useStream(st){ attachRemoteStream(st); }
+      // 新浏览器：track 事件（远端每条音轨到一次）
+      try {
+        if (pc.addEventListener) {
+          pc.addEventListener('track', function(ev){
+            if (ev.streams && ev.streams[0]) useStream(ev.streams[0]);
+            else if (ev.track) { try { useStream(new MediaStream([ev.track])); } catch (e) {} }
+          });
+        } else if ('ontrack' in pc) {
+          pc.ontrack = function(ev){ if (ev.streams && ev.streams[0]) useStream(ev.streams[0]); };
+        }
+      } catch (e) {}
+      // 旧浏览器：addstream 回退
+      try {
+        if ('onaddstream' in pc) {
+          pc.onaddstream = function(ev){ if (ev.stream) useStream(ev.stream); };
+        }
+      } catch (e) {}
+      // 流已经到了才绑上的场景：直接取现成的远端流
+      try {
+        var rs = pc.getRemoteStreams ? pc.getRemoteStreams() : [];
+        if (rs && rs[0]) useStream(rs[0]);
+      } catch (e) {}
+    }
+    attach();
+    // RTCPeerConnection 是通话建好时才建的（JsSIP 发 peerconnection
+    // 事件），建好前 sess.connection 是空的，建好后再绑一次。
+    try {
+      sess.on('peerconnection', function(e){ attach(); });
+      sess.on('connecting', attach);
+      sess.on('accepted', attach);
+      sess.on('confirmed', function(){ attach(); playRemoteAudio(); });
+    } catch (e) {}
+  }
   function register(){
     if (typeof JsSIP === 'undefined') { setStatus('JsSIP 没加载出来，检查网络后刷新'); return; }
     // v1.1.5：密码还是占位符说明控制台没注进密码（安装脚本顺序 bug 的
@@ -1910,6 +1975,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     });
     ua.on('newRTCSession', function(e){
       session = e.session;
+      wireRemoteAudio(session); // 来电/去电都接远端声音（v1.1.8，没接就没声音）
       if (e.originator === 'remote') {
         setStatus('来电：' + (session.remote_identity && session.remote_identity.uri));
         session.answer({ mediaConstraints: { audio: true, video: false } });
@@ -1955,13 +2021,24 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   // WebRTC Error = 浏览器 WebRTC 出错）、以及 HTTP 下根本没有麦克风。
   // 每次失败都记下来（上次呼叫），并上报给服务器，诊断里能看到。
   var lastCallError = '';
-  function reportCallError(detail){
-    lastCallError = new Date().toISOString() + ' ' + detail;
+  // v1.1.8：上次呼叫要写清拨的是哪个号码。以前只记“呼叫失败：Not
+  // Found”，看不出到底发出去的是 *43、+8618808580108 还是别的号，
+  // 外呼 404 查不下去。现在把拨的目标一起记下来。
+  function reportCallError(detail, target){
+    lastCallError = new Date().toISOString() + ' ' + (target ? '拨 ' + target + '：' : '') + detail;
     try { fetch(API_BASE + '/api/call-error', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: lastCallError }) }); } catch (e) {}
   }
   function callFailedDetail(e){
-    var code = (e && e.response && e.response.status_code) || '';
-    var reason = (e && e.response && e.response.reason_phrase) || '';
+    // v1.1.8：JsSIP 的电话 failed 事件里根本没有 e.response——电话
+    // 会话（RTCSession）的 _failed 发的是 {originator, message, cause}，
+    // 收到 404 时回的应答在 e.message 里（已对 JsSIP 3.10.1 源码验证：
+    // receiveResponse 里 var l = sipErrorCause(status_code)，404 对应
+    // cause "Not Found"，再 _failed("remote", e, l) 发出来）。以前只读
+    // e.response，所以 404 也走到“没收到服务器回音”那一支，误导人。
+    // 现在两个都读：e.response（短信/OPTIONS 那类事件有）或 e.message。
+    var resp = (e && (e.response || e.message)) || null;
+    var code = (resp && resp.status_code) || '';
+    var reason = (resp && resp.reason_phrase) || '';
     var cause = (e && e.cause) || '';
     var d = '呼叫失败' + (code ? '（SIP ' + code + ' ' + reason + '）' : '') + (cause ? '：' + cause : '');
     if (code === 404) d += ' —— 服务器上没有这个号码/分机，检查拨的号码对不对';
@@ -1972,41 +2049,45 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     else if (!code && cause) d += ' —— 没收到服务器回音，可能是网络或 WS 断了';
     return d;
   }
-  function failCall(e){
+  function failCall(e, target){
     var d = callFailedDetail(e);
     setStatus(d);
-    reportCallError(d);
+    reportCallError(d, target);
     console.log('网页电话呼叫失败：' + d);
   }
   document.getElementById('btnCall').onclick = function(){
     var num = document.getElementById('dialNum').value.trim();
     if (!num) { alert('先输入号码'); return; }
     if (!ua || !ua.isRegistered()) { alert('先点“重新注册”，等状态变“已注册”'); return; }
+    var target = dialTarget(num);
     // v1.1.7：HTTP 下浏览器根本不给麦克风（navigator.mediaDevices 是
     // 空的），JsSIP 拿麦克风那步直接抛错，INVITE 发不出去、failed 也不
     // 触发，页面就一直卡在“正在呼叫”。先在这里拦住，明说用 HTTPS。
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       var m = '没法拨打：这个页面是 HTTP，浏览器不给麦克风。请用 HTTPS 打开 https://gfz.yukiomi.cn/gateway/ 再拨打。';
       setStatus(m);
-      reportCallError(m);
+      reportCallError(m, target);
       return;
     }
-    var target = dialTarget(num);
+    // v1.1.8：iOS Safari 没经过用户手势不让放声音，点“拨打”本身就是
+    // 手势，先在这里解锁一次，接通后再播一次。
+    playRemoteAudio();
     try {
       session = ua.call('sip:' + target + '@' + host, { mediaConstraints: { audio: true, video: false } });
     } catch (err) {
-      failCall({ cause: (err && err.message) || '拨打时出错' });
+      failCall({ cause: (err && err.message) || '拨打时出错' }, target);
       return;
     }
+    wireRemoteAudio(session);
     setStatus('正在呼叫 ' + target + ' …');
     session.on('progress', function(){ setStatus('振铃中…'); });
-    session.on('confirmed', function(){ setStatus('通话中：' + target); });
+    session.on('confirmed', function(){ setStatus('通话中：' + target); playRemoteAudio(); });
     session.on('ended', function(){ setStatus('已注册（分机 101）'); });
-    session.on('failed', failCall);
+    session.on('failed', function(e){ failCall(e, target); });
     session.on('getusermediafailed', function(err){
       var d = '呼叫失败：麦克风没授权或没麦克风设备（' + ((err && err.name) || '') + '），点浏览器地址栏的麦克风图标允许后再拨';
       setStatus(d);
-      reportCallError(d);
+      reportCallError(d, target);
     });
   };
   document.getElementById('btnHang').onclick = function(){
@@ -2056,6 +2137,17 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     });
   };
   // v1.1.5 诊断：WS/WSS 握手、密码一致性（只比对，不显示密码）、Nginx、端点。
+  // v1.1.8：解析 pjsip show endpoints 的输出。真实格式是
+  // " Endpoint:  101/101<空格>Not in use    0 of inf"——状态和名字在
+  // 同一行，旧正则要求名字后紧跟换行，所以永远匹配不上，三个分机都
+  // 显示“没找到”。状态可能是两个词（Not in use），取 "N of inf"
+  // 前面的整段文字当状态；外呼失败时能不能看到 lilang888 在不在线，
+  // 就靠这一行。
+  function parseEndpointState(text, name){
+    if (!text) return '';
+    var m = text.match(new RegExp('Endpoint:\\s*' + name + '(?:/[^\\s]+)?\\s+([A-Za-z ]+?)\\s+\\d+ of inf'));
+    return m ? m[1].replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '') : '';
+  }
   function loadDiag(){
     var el = document.getElementById('diagOut');
     fetch(API_BASE + '/api/diagnostics').then(function(r){ return r.json(); }).then(function(j){
@@ -2090,8 +2182,8 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
       if (!(j.nginxBlocks || []).length) L.push('Nginx：没读到站点配置（nginx -T 失败或没装）');
       var ep = (j.endpoints || '');
       ['101', 'lilang', 'lilang888'].forEach(function(n){
-        var m = ep.match(new RegExp('Endpoint:\\s*' + n + '\\s*\\n\\s*(\\S+)'));
-        L.push('分机 ' + n + '：' + (m ? m[1] : '没找到'));
+        var st = parseEndpointState(ep, n);
+        L.push('分机 ' + n + '：' + (st || '没找到'));
       });
       L.push('--- 传输 ---\n' + (j.transports || '').trim());
       L.push('--- 监听端口 ---\n' + (j.listening || '').trim());

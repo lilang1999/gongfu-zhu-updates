@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.7",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.7.zip",
-  "sha256": "c97e5a13d891f4fd5bc73af3e8656c6a7e3de8858d4da5c84990ff66130dcdfa",
-  "notes": "修网页电话拨 *43 失败的真根因：拨号盘不管拨什么都加 +86，*43 被拨成 +86*43——拨号规则 _+86X. 要求 +86 后面是数字（* 不是数字），也没有 +86*43 这个分机，Asterisk 直接回 404，页面还只显示“呼叫失败”，原因全丢了。Linphone 拨 *43 没事是因为它不加 +86。修法：* / # 功能码和 2-4 位内部分机（101）直接拨，只有真电话号码才加 +86；呼叫失败现在把 SIP 码 + JsSIP cause 打出来并上报服务器，诊断里留底；HTTP 下没麦克风先拦住提示用 HTTPS，不再一直卡“正在呼叫”。另：ufw 规则现在装了 ufw 就写（以前只在 ufw 已启用时写，装了没启用的话以后一启用就挡 RTP）；101 端点显式加 media_encryption=dtls（webrtc=yes 本来就含，写明了更稳；查过 Asterisk 20.6.0 源码：dtls_auto_generate_cert 是内存临时证书，不用配文件）。"
+  "version": "1.1.8",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.8.zip",
+  "sha256": "44517a3817bfe34986251827bd12e98f1b637c9e1ed6d5fcb4cd4b10e7ff6dce",
+  "notes": "修网页电话接通了没声音的真根因：页面根本没有 <audio>，JsSIP 收到远端 RTP 流也没地方放——*43 回声其实回来了，浏览器就是不放出来。现在远端流挂到 <audio id=\"remoteAudio\" autoplay playsinline> 上播出来（去电、来电都接；iOS 点“拨打”时先解锁一次，接通后再播一次）。另：上次呼叫现在写清拨的是哪个号码；诊断里分机状态的解析修了（pjsip show endpoints 的输出是“Endpoint: 101/101 … Not in use”，状态和名字在同一行，旧正则非要名字后换行，三个分机永远显示“没找到”）；呼叫失败的原因也修了：JsSIP 电话 failed 事件里没有 e.response，应答在 e.message 里（已对 JsSIP 3.10.1 源码验证），以前 404 也走到“没收到服务器回音”，现在能正确显示 SIP 404。"
 }
