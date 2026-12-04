@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.6",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.6.zip",
-  "sha256": "2b4d57e0c0810380434f6aebb84caa48faf9d10aedc196c1b9b471681d10786e",
-  "notes": "短信 401 的 IP 识别修法：GT5 App 发 MESSAGE 的摘要手算核对过是对的，REGISTER 同样密码也能过，号码里的 + 也排除了（裸号 18808580109 照样 401），根因在 Asterisk 这边认端点——MESSAGE 的 From 是短信发件人（如 10086291）不是端点名，auth_username 认端点对 MESSAGE 不生效。本版 pjsip.conf 模板加 [lilang888-identify]（match=175.205.225.0/24，网关现在是 175.205.225.158，家里 WiFi 公网 IP 同网段换地址不用改配置），从这个网段来的请求直接当成网关，不再走摘要认证；控制台启动时自愈补段（ensureGatewayIdentify，串在账号迁移后面，两个函数都改 pjsip.conf，并行会竞态），已在就什么都不做，match 不对只改 match，补完 pjsip reload 一次（不用重启、不断通话）。拨号规则、短信收发逻辑、抓包都没动，只加识别。logger.conf 自愈（v1.2.4）和 MESSAGE 抓包过滤（v1.2.5）还在。"
+  "version": "1.2.7",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.7.zip",
+  "sha256": "d2cc9a0eb85a83c5e3e0f8ba02a1af389499c7dcf66c8bd8fe31b8dcf6069817",
+  "notes": "短信发件人不显示的修法：收件箱 from 存的是 SIP URI <sip:10086@...>，直接拼进 innerHTML 会被浏览器当成 HTML 标签解析掉，所以发件人一栏是空的。本版解析 SIP URI 取号码、所有字段转义后再渲染，每条短信显示发件人号码并带“回复”按钮（点一下把对方号码填进收件人框、光标进内容框）；发送回执 JSON 不再混在列表里，角标只计真短信。拨号、通话、短信收发、IP 识别都没动。"
 }
