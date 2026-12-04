@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.3",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.3.zip",
-  "sha256": "ff26533904f53f7e4d0bbb5f9936803be5b80b951052467ae4a51faa2cb0536a",
-  "notes": "日志修复 + 抓包兜底版：v1.2.2 的 SIP 抓包第一次用就失败——读不到 /var/log/asterisk/full（ENOENT），因为安装脚本从没配过 logger.conf，Asterisk 的 full 日志通道（带 verbose，pjsip logger 的包只写这里）根本没建出来。本版补 src/asterisk/logger.conf 模板（console / messages / full 三个标准通道，full 开 verbose），更新器安装时写进 /etc/asterisk/logger.conf、建好 /var/log/asterisk 目录和属主、logger reload 一次（不用重启 Asterisk），full 日志就建出来了；抓包前还会先确认文件在不在，不在就再 reload 一次，还不在就走 console 日志兜底（journalctl 最近 2 分钟的 MESSAGE/401 行，输出里明确标“兜底”，并附日志状态探针：logger.conf 在不在、[logfiles] 里有没有 full+verbose、目录属主）。短信 401 本身还没修——抓包就是为了看真包，拨号规则、pjsip 配置、短信收发逻辑都没动，只修日志和抓包。"
+  "version": "1.2.4",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.4.zip",
+  "sha256": "686a7bc2cf8b840f3b338982be170b2b9e6c1c83bec305b20b5f7641038f60b4",
+  "notes": "logger.conf 自愈版：v1.2.3 的鸡生蛋问题——安装时的写配置由运行中的旧版更新器执行，新版代码里的修复根本没触发，live 的 logger.conf 还是 stock sample（full 被注释掉），full 日志还是没有，抓包还是 ENOENT/兜底。本版把 logger.conf 模板嵌进 server.js，控制台启动时和每次抓包前各跑一次 ensureLoggerConf()：没有生效的 full+verbose 行（文件不存在、full 被注释、full 没开 verbose 都算缺）就备份旧文件、写模板、建目录和属主、logger reload（不用重启 Asterisk），full 日志就建出来了；探针只报生效的通道行，不再倒整段注释。安装时的 zip 路径（applyLoggerConfFromZip）还在，给以后版本用。短信 401 本身还没修——抓包就是为了看真包，拨号规则、pjsip 配置、短信收发逻辑都没动，只修日志和抓包。"
 }
