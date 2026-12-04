@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.10",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.10.zip",
-  "sha256": "4e359f9d0405fcd37a65a88efa48e612d83abd525990d270c378c759a2428d41",
-  "notes": "双卡功能（GT5 插两张卡）：去电点左上角线路切换卡 1/卡 2（默认卡 1），服务器按所选卡把 CALLERID(num) 设成那张卡的号码再 Dial 网关——网关按 caller ID 选卡，对不上就 503，所以没这一步双卡去电打不出去；通话中和通话记录都显示用的哪张卡。来电按被叫号（INVITE 的 Request-URI 就是被叫卡自己的号码）打 X-Called-SIM 头，页面显示是哪张卡接到的，对不上就不显示。发短信加选卡下拉，服务器按所选卡写 X-SMS-Sim-Slot；回复默认用原卡；收到的短信列表每条标出是哪张卡收的（X-SMS-Sim-Slot 头存下来，老记录按收件号推断）。卡 2 号码是假设：18808580108 是用户的 SIMPlus 号，还没正面确认在卡槽 2，改卡号只改 server.js 顶部的 SIM_CARDS 和拨号规则里同两处。来电/去电界面布局、短信列表样式都没动。"
+  "version": "1.2.11",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.11.zip",
+  "sha256": "147865a585253e83538ebb27be9db3f6c89744f3bb89c27fff663bb1f765f6c6",
+  "notes": "更新改成手动确认（v1.2.11）：以后推新版不再倒计时自动安装，控制台检测到新版只在“更多”页的更新区显示新版本号 + 更新内容（manifest 的 notes），点了“立即更新”才下载/校验/安装/重启；点“稍后”10 分钟内不再提示；正在通话时服务器拒绝安装，页面只提示、不自动再试。双卡功能（v1.2.10）原样保留：去电选卡、来电标卡、短信选卡/标卡都不动；来电/去电界面布局、短信列表样式都没动。"
 }
