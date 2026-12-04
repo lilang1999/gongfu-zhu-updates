@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.5",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.5.zip",
-  "sha256": "d38915d7ca1ebbc349839d1a595946a7944de22cf1a2364bd85b72740f641dc4",
-  "notes": "修网页电话 101 一直注册失败的根因：安装脚本的密码注入跑在写页面之前，重跑一次脚本页面里的 101 密码就变回占位符，101 永远 403。现在每次请求页面都现注当前密码，安装脚本也改成先写页面再注入；注册失败的原因直接显示在页面上（SIP 403 是密码错、连不上 WS 是路不通），控制台里加了“诊断”：WS/WSS 握手、密码三处一致性、Nginx 443 有没有 /gateway/ws、端点状态一次全看到。传输变了改成整个重启 Asterisk（reload 加载不了新传输），证书固定放 /etc/asterisk/（asterisk 用户能读）并加续期钩子。更新还是全自动：检测到新版 10 秒倒计时自动安装，通话中就等打完再装。"
+  "version": "1.1.7",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.7.zip",
+  "sha256": "c97e5a13d891f4fd5bc73af3e8656c6a7e3de8858d4da5c84990ff66130dcdfa",
+  "notes": "修网页电话拨 *43 失败的真根因：拨号盘不管拨什么都加 +86，*43 被拨成 +86*43——拨号规则 _+86X. 要求 +86 后面是数字（* 不是数字），也没有 +86*43 这个分机，Asterisk 直接回 404，页面还只显示“呼叫失败”，原因全丢了。Linphone 拨 *43 没事是因为它不加 +86。修法：* / # 功能码和 2-4 位内部分机（101）直接拨，只有真电话号码才加 +86；呼叫失败现在把 SIP 码 + JsSIP cause 打出来并上报服务器，诊断里留底；HTTP 下没麦克风先拦住提示用 HTTPS，不再一直卡“正在呼叫”。另：ufw 规则现在装了 ufw 就写（以前只在 ufw 已启用时写，装了没启用的话以后一启用就挡 RTP）；101 端点显式加 media_encryption=dtls（webrtc=yes 本来就含，写明了更稳；查过 Asterisk 20.6.0 源码：dtls_auto_generate_cert 是内存临时证书，不用配文件）。"
 }

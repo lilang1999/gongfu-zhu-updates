@@ -21,8 +21,13 @@
 #   SIM：18808580109，国际格式 +8618808580109。
 #   音频策略已验证：incall_music_uplink + Telephony Tx 都有。
 #
-# 版本：v1.1.5（全自动更新：控制台检测到新版就倒计时自动安装，
+# 版本：v1.1.7（全自动更新：控制台检测到新版就倒计时自动安装，
 #   和功夫豬的推送更新一样，见 README 第十节）。
+#   v1.1.7 修了网页电话拨 *43 失败：以前拨号盘不管拨什么都加 +86，
+#   *43 被拨成 +86*43，拨号规则里没有这个分机就回 404；现在 * / #
+#   功能码和 2-4 位内部分机直接拨，只有真电话号码才加 +86。
+#   另外呼叫失败现在会把原因打出来（SIP 码 / 麦克风问题），HTTP 下
+#   没麦克风会先拦住提示用 HTTPS，不再一直卡“正在呼叫”。
 #   控制台源码的事实来源是 src/server.js、src/index.html、src/sms-store.py，
 #   改源码只改 src/，再跑 python3 sync-setup.py 同步进这个脚本。
 #
@@ -64,7 +69,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.1.5"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.1.7"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -163,15 +168,21 @@ type=transport
 protocol=ws
 bind=0.0.0.0:8088
 
-; v1.1.5：网页电话走 HTTPS 时要用 WSS（8089）。证书放在 /etc/asterisk/
-; （安装脚本和控制台启动时从证书目录拷过来——asterisk 用户读不到
-; /etc/letsencrypt/live/，直接指过去 WSS 起不来；续期钩子也会重拷）。
+; v1.1.6：网页电话走 HTTPS 时要用 WSS（8089）。注意两点：
+;  1) WSS 段里绝对不能写 cert_file / priv_key_file：Asterisk 对 ws/wss
+;     传输直接忽略这些值（只报一句警告，见 res_pjsip/config_transport.c），
+;     TLS 证书只配 http.conf（tlscertfile / tlsprivatekey），证书文件放
+;     /etc/asterisk/（asterisk 用户能读；续期钩子也会重拷）。
+;  2) 已废弃的 chan_sip 必须禁掉（modules.conf 里 noload = chan_sip.so）：
+;     它默认 websocket_enabled=true，启动时抢注 WebSocket 子协议 "sip"，
+;     比 res_pjsip_transport_websocket 先加载，后者再注册同名协议就撞车，
+;     load_module 直接 AST_MODULE_LOAD_DECLINE——每次启动、每次手动
+;     module load 都失败；网页电话的 REGISTER 也被分给 chan_sip（它没有
+;     101 这个 peer，bogus peer 认证永远失败 → 403），根本到不了 PJSIP。
 [transport-wss]
 type=transport
 protocol=wss
 bind=0.0.0.0:8089
-cert_file=/etc/asterisk/fullchain.pem
-priv_key_file=/etc/asterisk/privkey.pem
 
 ; ---- 网关：GT5 手机（gsm2sip）----
 [__GW_USER__]
@@ -243,6 +254,7 @@ force_rport=yes
 rewrite_contact=yes
 message_context=sms-out
 webrtc=yes
+media_encryption=dtls
 dtls_auto_generate_cert=yes
 ice_support=yes
 media_use_received_transport=yes
@@ -393,6 +405,26 @@ tlsprivatekey=${KEY_FILE}
 HTTP_TLS_EOF
 fi
 
+# ---- v1.1.6：禁掉已废弃的 chan_sip（Debian 默认 autoload 会加载它）----
+# 根因：chan_sip 启动时抢注 WebSocket 子协议 "sip"（它默认
+# websocket_enabled=true，比 res_pjsip_transport_websocket 先加载），
+# 后者再注册同名协议就撞车，load_module 直接 AST_MODULE_LOAD_DECLINE——
+# 每次启动、每次手动 module load 都失败；网页电话的 REGISTER 也被分给
+# chan_sip（它没有 101 这个 peer，bogus peer 认证永远失败 → 403），
+# 根本到不了 PJSIP。禁掉它（这里全是 PJSIP，没人用 chan_sip），重启后
+# websocket 模块就能起来。已禁过就不再写，重跑脚本也不会重复加。
+if [ -f /etc/asterisk/modules.conf ]; then
+  if ! grep -qE '^[[:space:]]*noload[[:space:]]*=[>]?[[:space:]]*chan_sip\.so' /etc/asterisk/modules.conf; then
+    sed -i '/^[[:space:]]*load[[:space:]]*=[>]?[[:space:]]*chan_sip\.so/d' /etc/asterisk/modules.conf
+    if grep -q '^\[modules\]' /etc/asterisk/modules.conf; then
+      sed -i '/^\[modules\]/a noload => chan_sip.so' /etc/asterisk/modules.conf
+    else
+      printf '\n[modules]\nnoload => chan_sip.so\n' >> /etc/asterisk/modules.conf
+    fi
+    echo "已禁 chan_sip（它抢 WebSocket 的 sip 协议，网页电话 101 注册不上就是它）"
+  fi
+fi
+
 # ---- manager.conf：控制台后端（本机 AMI）----
 cat > /etc/asterisk/manager.conf <<'MGR_EOF'
 ; manager.conf — 由 setup-gsm2sip.sh 生成（只监听本机，不对外）
@@ -473,6 +505,13 @@ asterisk -rx "core reload" >/dev/null 2>&1 || true
 asterisk -rx "pjsip reload" >/dev/null 2>&1 || true
 sleep 2
 asterisk -rx "pjsip show endpoints" || warn "pjsip show endpoints 失败，看下面日志"
+# v1.1.6：验一下 websocket 模块在不在跑（chan_sip 抢协议的老问题）。
+# 没跑的话网页电话 101 注册不上，先看是不是 chan_sip 还在。
+if asterisk -rx "module show like websocket" 2>/dev/null | grep "res_pjsip_transport_websocket.so" | grep -qv "Not Running"; then
+  echo "WebSocket 模块在跑，网页电话 101 能注册"
+else
+  warn "res_pjsip_transport_websocket 没跑起来（大概率 chan_sip 还在抢 sip 协议）：先查 asterisk -rx \"module show like chan_sip\"，再看 README 第九节"
+fi
 
 # ================= 5. 统一控制台（Node，无外部依赖） =================
 log "5/9 安装统一控制台（拨号盘 + 短信 + 屏幕，三合一）"
@@ -674,6 +713,10 @@ async function fetchManifest(force) {
   return best.m;
 }
 let updateState = { updating: false, lastCheck: null, lastError: null };
+// v1.1.7：上次呼叫失败的原因（页面上报，诊断里显示）。以前页面只写
+// “呼叫失败”，404 还是麦克风没授权全丢了，查不出来。只留最近一条。
+let lastCallError = '';
+function recordCallError(s) { lastCallError = String(s || '').slice(0, 500); return lastCallError; }
 async function checkUpdate() {
   const cur = currentVersion();
   try {
@@ -845,7 +888,7 @@ async function collectDiagnostics() {
   const pagePassMatch = pageTxt.match(/SIP_PASS\s*=\s*'([^']*)'/);
   const pagePass = pagePassMatch ? pagePassMatch[1] : '';
   const hash = (s) => (s ? sha256hex(s).slice(0, 12) : '');
-  const [ws, wss, transports, endpoints, contacts, listening, nginxT, httpConf, astLog] = await Promise.all([
+  const [ws, wss, transports, endpoints, contacts, listening, nginxT, httpConf, astLog, wsModule] = await Promise.all([
     probeWs(8088, false),
     probeWs(8089, true),
     run('asterisk -rx "pjsip show transports" 2>&1'),
@@ -855,6 +898,10 @@ async function collectDiagnostics() {
     run('nginx -T 2>&1 | head -n 400'),
     (async () => { try { return { out: fs.readFileSync(httpConfPath, 'utf8') }; } catch (e) { return { out: '读不到 ' + httpConfPath + '：' + e.message }; } })(),
     run('journalctl -u asterisk -n 80 --no-pager 2>&1 | grep -i -E "101|auth|register|res_pjsip|transport" | tail -n 30'),
+    // v1.1.6：WebSocket 模块在不在跑、chan_sip 是不是还加载着。模块没跑
+    // 时网页电话的 REGISTER 根本到不了 PJSIP（被 chan_sip 抢了 "sip"
+    // 协议，101 在它那里永远 403），诊断里必须一眼看到。
+    checkWebsocketModule(),
   ]);
   // Nginx：哪个 server 块里有 /gateway/ws（只看 443 的块有没有）。
   const nginxBlocks = [];
@@ -886,6 +933,17 @@ async function collectDiagnostics() {
     at: new Date().toISOString(),
     ws: { port: 8088, ok: ws.ok, status: ws.status, error: ws.error },
     wss: { port: 8089, ok: wss.ok, status: wss.status, error: wss.error },
+    // v1.1.6：WebSocket 模块状态。wsModuleRunning=false 时网页电话的
+    // REGISTER 到不了 PJSIP（chan_sip 抢了 "sip" 协议），先修这个。
+    websocketModule: {
+      wsModuleRunning: wsModule.wsModule === 'Running',
+      wsModuleStatus: wsModule.wsModule,
+      httpWsModuleStatus: wsModule.httpWsModule,
+      chanSipLoaded: wsModule.chanSip === 'Running',
+      chanSipStatus: wsModule.chanSip,
+      chanSipNoload: wsModule.chanSipNoload,
+      raw: wsModule.raw || '',
+    },
     transports: transports.out || '',
     endpoints: endpoints.out || '',
     contacts: contacts.out || '',
@@ -894,6 +952,20 @@ async function collectDiagnostics() {
     asteriskLog: astLog.out || '',
     nginxBlocks,
     cert: certStat,
+    // v1.1.7：上次呼叫失败的原因（页面上报的原样文本）+ 101 的 DTLS 状态。
+    // DTLS 配置本身已查过源码没问题（webrtc=yes 含加密，临时证书内存现做），
+    // 这里只显示，方便以后排错时一眼看到。
+    lastCall: lastCallError || '',
+    dtls: (function () {
+      const d = parseEndpointDtls(pjTxt);
+      return {
+        webrtc: d.webrtc,
+        autoGenerate: d.autoGenerate,
+        hasCertFile: d.hasCertFile,
+        mediaEncryption: d.mediaEncryption || (d.webrtc ? 'dtls（webrtc=yes 带出来的）' : ''),
+        certFilesExist: !!(certStat.astCert && certStat.astCert.exists && certStat.astKey && certStat.astKey.exists),
+      };
+    })(),
     // 密码一致性：只给哈希前缀 + 是否一致，绝不给明文。
     password: {
       credsHasWebPass: !!creds.WEB_PASS,
@@ -931,6 +1003,13 @@ async function collectDiagnostics() {
 //   就是只 reload，结果 8089 一直没起来）；证书改指 /etc/asterisk/（
 //   asterisk 用户读不到证书原目录）；启动时还会比对“跑着的传输”和“想要
 //   的传输”，上次重启被推迟了这次补上。
+// v1.1.6：chan_sip 抢 "sip" 协议导致 res_pjsip_transport_websocket 加载
+//   失败（每次启动、每次手动 module load 都失败；网页电话的 REGISTER 被
+//   分给 chan_sip，101 在它那里永远 403）。启动迁移和更新器现在都会先查
+//   模块状态（fixWebsocketTransport）：禁 chan_sip、清 WSS 证书行、
+//   http.conf 证书指 /etc/asterisk/，再试热修复（卸 chan_sip、装模块，
+//   不重启），不行再整个重启（走通话保护）。账号没变也要查——线上现在
+//   就是账号全对、模块没跑的状态。
 const AST_DIR = '/etc/asterisk';
 // v1.1.5：证书固定放在 /etc/asterisk/（asterisk 用户能读）。
 // /etc/letsencrypt/live/ 是 700、root 才能读，Asterisk 用 asterisk 用户跑，
@@ -969,34 +1048,69 @@ function setAuthPassword(txt, authName, pass) {
 }
 
 function wssSectionText(opts) {
-  const o = opts || {};
-  const cert = o.certFile || AST_CERT_FILE;
-  const key = o.keyFile || AST_KEY_FILE;
-  return '\n[transport-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0:8089\ncert_file=' + cert + '\npriv_key_file=' + key + '\n';
+  // v1.1.6：WSS 段里不写任何证书行。Asterisk 对 ws/wss 传输直接忽略
+  // cert_file / priv_key_file（res_pjsip/config_transport.c 里只报一句
+  // 警告，res 还是 PJ_SUCCESS），TLS 证书只配 http.conf（tlscertfile /
+  // tlsprivatekey，文件放 /etc/asterisk/）。以前这里写证书行纯属误导，
+  // 还让排错走了很久弯路（一直以为是证书问题）。
+  return '\n[transport-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0:8089\n';
 }
-// v1.1.5：补 WSS。pjsip.conf 里没有 [transport-wss] 且证书在，就在文件
-// 末尾补一段。返回 { text, added, skipped, pathsFixed }：added=true 表示
-// 补上了；pathsFixed=true 表示这一段本来指着 /etc/letsencrypt/live/（
-// asterisk 用户读不到，WSS 起不来），已改指 /etc/asterisk/；skipped=true
-// 表示没证书、跳过（不写 WSS，WS 不受影响）。
+// stripWssCertLines：把 [transport-wss] 段里的证书行清掉（cert_file /
+// priv_key_file / ca_list_file / ca_list_path）。Asterisk 本来就忽略
+// 它们，只报警告；留着会误导排错。返回 { text, stripped }。
+function stripWssCertLines(txt) {
+  const lines = String(txt || '').split('\n');
+  let inWss = false, stripped = 0;
+  const out = [];
+  for (const line of lines) {
+    if (/^\s*\[.*\]\s*$/.test(line)) inWss = line.trim() === '[transport-wss]';
+    if (inWss && /^\s*(cert_file|priv_key_file|ca_list_file|ca_list_path)\s*=/.test(line)) { stripped++; continue; }
+    out.push(line);
+  }
+  return { text: out.join('\n'), stripped };
+}
+// parseEndpointDtls：读 pjsip.conf 里 [101] 端点段的 DTLS 相关行。
+// v1.1.7 查过 Asterisk 20.6.0 源码（res/res_rtp_asterisk.c）：
+// webrtc=yes 本身就含 media_encryption=dtls + ice_support 等，
+// dtls_auto_generate_cert=yes 是每次通话在内存里现做一张临时 EC 证书
+// （create_certificate_ephemeral），不写文件、不用 keys 目录；
+// 就算临时证书做失败，通话也不会立刻 488，只会没声音。所以 101 的
+// DTLS 配置本身没问题，这里只做诊断显示，不改配置。
+function parseEndpointDtls(txt) {
+  const lines = String(txt || '').split('\n');
+  let inSec = false;
+  const out = { webrtc: false, autoGenerate: false, hasCertFile: false, mediaEncryption: '' };
+  for (const line of lines) {
+    if (/^\s*\[.*\]\s*$/.test(line)) { inSec = line.trim() === '[101]'; continue; }
+    if (!inSec) continue;
+    const m = line.match(/^\s*(webrtc|dtls_auto_generate_cert|dtls_cert_file|dtls_priv_key_file|media_encryption)\s*=\s*(.+?)\s*$/);
+    if (!m) continue;
+    if (m[1] === 'webrtc') out.webrtc = m[2] === 'yes';
+    if (m[1] === 'dtls_auto_generate_cert') out.autoGenerate = m[2] === 'yes';
+    if (m[1] === 'dtls_cert_file') out.hasCertFile = true;
+    if (m[1] === 'media_encryption') out.mediaEncryption = m[2];
+  }
+  return out;
+}
+// v1.1.6：补 WSS。pjsip.conf 里没有 [transport-wss] 且证书在，就在文件
+// 末尾补一段（不带证书行，见 wssSectionText）；这一段里要是有旧的证书行
+// 就清掉。返回 { text, added, skipped, certLinesStripped, pathsFixed }：
+// added=true 表示补上了；certLinesStripped=true 表示清掉了旧证书行；
+// skipped=true 表示没证书、跳过（不写 WSS，WS 不受影响）。
+// （pathsFixed 和 certLinesStripped 同义，留着是为兼容旧调用。）
 function ensureWssSection(txt, opts) {
   const o = opts || {};
   const cert = o.certFile || AST_CERT_FILE;
   const key = o.keyFile || AST_KEY_FILE;
   let t = txt;
-  let pathsFixed = false;
-  // 这一段在，但指着证书原目录：改指 /etc/asterisk/（v1.1.4 的教训）。
   if (t.includes('[transport-wss]')) {
-    const before = t;
-    t = t.replace(/cert_file=\/etc\/letsencrypt\/live\/[^\s\n]+/g, 'cert_file=' + cert);
-    t = t.replace(/priv_key_file=\/etc\/letsencrypt\/live\/[^\s\n]+/g, 'priv_key_file=' + key);
-    if (t !== before) pathsFixed = true;
-    return { text: t, added: false, skipped: false, pathsFixed };
+    const r = stripWssCertLines(t);
+    return { text: r.text, added: false, skipped: false, certLinesStripped: r.stripped > 0, pathsFixed: r.stripped > 0 };
   }
   // 证书先拷到 /etc/asterisk/ 再配 WSS（拷失败就跳过，只用 WS）。
   ensureAsteriskCert(o);
-  if (!fs.existsSync(cert) || !fs.existsSync(key)) return { text: t, added: false, skipped: true, pathsFixed: false };
-  return { text: t.replace(/\s*$/, '') + wssSectionText(o), added: true, skipped: false, pathsFixed: false };
+  if (!fs.existsSync(cert) || !fs.existsSync(key)) return { text: t, added: false, skipped: true, certLinesStripped: false, pathsFixed: false };
+  return { text: t.replace(/\s*$/, '') + wssSectionText(o), added: true, skipped: false, certLinesStripped: false, pathsFixed: false };
 }
 // 没证书时把 [transport-wss] 一段删掉（从段头删到下一个段头或文件尾）。
 function stripWssSection(txt) {
@@ -1010,6 +1124,173 @@ function stripWssSection(txt) {
     if (!skip) out.push(line);
   }
   return out.join('\n');
+}
+
+// ---- v1.1.6：chan_sip 抢 "sip" 协议导致 websocket 模块加载失败 ----
+// 根因（已按 Asterisk 20.6 源码核实）：
+//   * chan_sip.c load_module：sip_cfg.websocket_enabled 默认 TRUE，启动时
+//     ast_websocket_add_protocol("sip", sip_websocket_callback)。
+//   * chan_sip 的 load_pri 是 AST_MODPRI_CHANNEL_DRIVER（70），
+//     res_pjsip_transport_websocket 是 AST_MODPRI_APP_DEPEND（80），
+//     chan_sip 先加载，先把 "sip" 占了。
+//   * res_pjsip_transport_websocket.c load_module 再调
+//     ast_websocket_add_protocol("sip", websocket_cb) 时，
+//     res_http_websocket.c 的 ast_websocket_server_add_protocol2 查到
+//     重名直接返回 -1 → load_module 返回 AST_MODULE_LOAD_DECLINE。
+//     每次启动、每次手动 module load 都一样失败。
+//   * 副作用：网页电话 JsSIP 连 /ws 时带 Sec-WebSocket-Protocol: sip，
+//     res_http_websocket 把连接分给唯一已注册的 "sip" 处理器——也就是
+//     chan_sip；chan_sip 里没有 101 这个 peer，bogus peer 认证永远失败，
+//     REGISTER 直接 403，根本到不了 PJSIP（所以诊断里密码三处一致、
+//     日志里也没有 101，WS 握手 400 只是探针没带协议头，不是原因）。
+//   * 之前以为的证书问题是误判：config_transport.c 对 ws/wss 传输只报
+//     一句警告（res 还是 PJ_SUCCESS），证书行从来不是加载失败的原因；
+//     EC 密钥也没问题（Asterisk 的 HTTPS 服务器已经用它绑上了 8089）。
+// 修法：禁掉 chan_sip（这里全是 PJSIP，没人用它；它在 Asterisk 20 里
+// 已废弃、21 里直接删了），再把 websocket 模块加载起来。
+// ensureChanSipDisabled：modules.conf 里写 noload => chan_sip.so（幂等）。
+// opts 可覆盖 modulesConf 路径（供本地测试）。返回 { changed, alreadyDisabled }。
+function ensureChanSipDisabled(opts) {
+  const o = opts || {};
+  const modConf = o.modulesConf || path.join(AST_DIR, 'modules.conf');
+  try {
+    let txt = '';
+    try { txt = fs.readFileSync(modConf, 'utf8'); } catch (e) { txt = ''; }
+    if (/^[ \t]*noload[ \t]*=[>]?[ \t]*chan_sip\.so[ \t]*$/m.test(txt)) {
+      return { changed: false, alreadyDisabled: true };
+    }
+    // 删掉可能有的 load = chan_sip.so（别和 noload 打架）
+    let t = txt.split('\n').filter((l) => !/^[ \t]*load[ \t]*=[>]?[ \t]*chan_sip\.so[ \t]*$/.test(l)).join('\n');
+    if (/^\[modules\]/m.test(t)) {
+      t = t.replace(/^(\[modules\][ \t]*\n)/m, '$1noload => chan_sip.so\n');
+    } else {
+      t = t.replace(/\s*$/, '') + '\n\n[modules]\nnoload => chan_sip.so\n';
+    }
+    fs.mkdirSync(path.dirname(modConf), { recursive: true });
+    fs.writeFileSync(modConf, t);
+    return { changed: true, alreadyDisabled: false };
+  } catch (e) {
+    console.log('禁 chan_sip 失败：' + e.message);
+    return { changed: false, alreadyDisabled: false, error: e.message };
+  }
+}
+// checkWebsocketModule：看 res_pjsip_transport_websocket 是不是在跑，
+// 以及 chan_sip 是不是还加载着。返回 { wsModule, httpWsModule, chanSip,
+// chanSipNoload, raw, chanSipRaw }：wsModule 是 Running / Not Running /
+// unknown；chanSip 是 Running / not loaded / unknown。
+async function checkWebsocketModule(opts) {
+  const o = opts || {};
+  const r = await run('asterisk -rx "module show like websocket" 2>&1');
+  const c = await run('asterisk -rx "module show like chan_sip" 2>&1');
+  const parse = (out, name) => {
+    const line = String(out || '').split('\n').find((l) => l.trim().startsWith(name));
+    if (!line) return 'unknown';
+    if (/Not Running/.test(line)) return 'Not Running';
+    if (/Running/.test(line)) return 'Running';
+    return 'unknown';
+  };
+  let noload = false;
+  try {
+    const mc = fs.readFileSync(o.modulesConf || path.join(AST_DIR, 'modules.conf'), 'utf8');
+    noload = /^[ \t]*noload[ \t]*=[>]?[ \t]*chan_sip\.so[ \t]*$/m.test(mc);
+  } catch (e) {}
+  return {
+    wsModule: parse(r.out, 'res_pjsip_transport_websocket.so'),
+    httpWsModule: parse(r.out, 'res_http_websocket.so'),
+    chanSip: (c.out || '').includes('chan_sip.so') ? parse(c.out, 'chan_sip.so') : 'not loaded',
+    chanSipNoload: noload,
+    raw: r.out || '',
+    chanSipRaw: c.out || '',
+  };
+}
+// hasAnyChannel：任何通道（PJSIP/ 或 SIP/）都算有通话。热修复前用它把关
+// ——卸 chan_sip 时不能有人正在用它打电话（正常情况下不会有，这里全是
+// PJSIP，但多查一行不花钱）。Asterisk 不在就当没通话。
+async function hasAnyChannel() {
+  const r = await run('asterisk -rx "core show channels concise" 2>&1');
+  if (!r.ok) return false;
+  return String(r.out || '').split('\n').some((l) => l.trim().length > 0);
+}
+// fixWebsocketTransport：启动自愈——chan_sip 抢协议导致 websocket 模块
+// 没跑起来时，把它修好。顺序：先改配置（禁 chan_sip、清 WSS 证书行、
+// http.conf 证书指 /etc/asterisk/），再试不重启的热修复（卸 chan_sip、
+// 装 websocket 模块），不行再整个重启 Asterisk（走通话保护，正在通话
+// 就推迟，不掐电话）。改配置前先备份 modules.conf / pjsip.conf /
+// http.conf 到 data/asterisk-backup-<时间>/。返回 { ok, changed, method,
+// msg }，method 是 none / hotfix / restart / deferred。
+async function fixWebsocketTransport(opts) {
+  const o = opts || {};
+  const dir = o.dir || AST_DIR;
+  const st0 = await checkWebsocketModule(o);
+  if (st0.wsModule === 'Running') return { ok: true, changed: false, method: 'none', msg: 'res_pjsip_transport_websocket 已在跑' };
+  console.log('WebSocket 模块没跑（chan_sip ' + (st0.chanSip === 'Running' ? '还在加载，抢了 sip 协议' : '没加载') + '），开始修');
+  let configChanged = false;
+  // 改配置前先备份三个文件（改之前的原样，万一修坏了能还原）。
+  try {
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const bakDir = path.join(BACKUP_ROOT, 'asterisk-backup-' + ts);
+    fs.mkdirSync(bakDir, { recursive: true });
+    for (const f of [o.modulesConf || path.join(AST_DIR, 'modules.conf'), path.join(dir, 'pjsip.conf'), path.join(dir, 'http.conf')]) {
+      try { if (fs.existsSync(f)) fs.copyFileSync(f, path.join(bakDir, path.basename(f))); } catch (e) {}
+    }
+  } catch (e) {}
+  // 1) 禁 chan_sip（写 modules.conf，下次启动生效）
+  const dis = ensureChanSipDisabled(o);
+  if (dis.changed) { configChanged = true; console.log('已写 noload => chan_sip.so 到 modules.conf'); }
+  // 2) 清 pjsip.conf 里 [transport-wss] 的证书行（Asterisk 忽略它们，只报警告）
+  const pjPath = path.join(dir, 'pjsip.conf');
+  try {
+    if (fs.existsSync(pjPath)) {
+      const pj = fs.readFileSync(pjPath, 'utf8');
+      const r = stripWssCertLines(pj);
+      if (r.stripped > 0) {
+        fs.writeFileSync(pjPath, r.text);
+        configChanged = true;
+        console.log('已清掉 [transport-wss] 里的 ' + r.stripped + ' 行证书配置');
+      }
+    }
+  } catch (e) { console.log('清 WSS 证书行失败：' + e.message); }
+  // 3) http.conf 的证书指 /etc/asterisk/（asterisk 用户读不到原目录）
+  const httpPath = path.join(dir, 'http.conf');
+  let httpChanged = false;
+  try {
+    if (fs.existsSync(httpPath)) {
+      const h = fs.readFileSync(httpPath, 'utf8');
+      const h2 = h.replace(/tlscertfile=\/etc\/letsencrypt\/live\/[^\s\n]+/g, 'tlscertfile=' + (o.astCert || AST_CERT_FILE))
+                  .replace(/tlsprivatekey=\/etc\/letsencrypt\/live\/[^\s\n]+/g, 'tlsprivatekey=' + (o.astKey || AST_KEY_FILE));
+      if (h2 !== h) {
+        fs.writeFileSync(httpPath, h2);
+        httpChanged = true;
+        configChanged = true;
+        console.log('http.conf 证书路径已改指 /etc/asterisk/');
+      }
+    }
+  } catch (e) { console.log('修 http.conf 证书路径失败：' + e.message); }
+  // 4) 热修复（没通话才做）：卸 chan_sip → 装 websocket 模块，不重启。
+  //    只在 modules.conf 改了的情况下才有意义；http.conf / pjsip.conf
+  //    动了就必须重启（热修复加载不了新配置），直接走第 5 步。
+  const anyCall = await hasAnyChannel();
+  if (!httpChanged && !anyCall) {
+    await run('asterisk -rx "module unload chan_sip.so" 2>&1');
+    await run('asterisk -rx "module load res_pjsip_transport_websocket.so" 2>&1');
+    const st1 = await checkWebsocketModule(o);
+    if (st1.wsModule === 'Running') {
+      console.log('WebSocket 模块已热修复（卸 chan_sip + 加载模块，没重启 Asterisk）');
+      return { ok: true, changed: true, method: 'hotfix', msg: '已卸 chan_sip 并加载 websocket 模块（没重启 Asterisk）' };
+    }
+    console.log('热修复没起来，改走整个重启');
+  } else if (anyCall) {
+    console.log('正在通话，热修复和重启都推迟到下次启动');
+    return { ok: false, changed: configChanged, method: 'deferred', msg: '正在通话，websocket 修复已推迟（下次启动再试）' };
+  }
+  // 5) 整个重启（走通话保护）
+  const rel = await reloadAsterisk({ needRestart: true, expectWss: true });
+  const st2 = await checkWebsocketModule(o);
+  if (st2.wsModule === 'Running') {
+    console.log('重启后 WebSocket 模块已跑起来');
+    return { ok: true, changed: true, method: rel.method, msg: '重启后 websocket 模块已跑起来' };
+  }
+  return { ok: false, changed: true, method: rel.method, msg: '重启后 websocket 模块还是没跑起来：' + (rel.msg || '') };
 }
 
 async function restartAsteriskService() {
@@ -1100,12 +1381,13 @@ async function migrateAsteriskAccounts(opts) {
   // v1.1.4：网页电话 HTTPS 要用 WSS（8089）。旧模板写的 pjsip.conf 里
   // 没有 [transport-wss]，HTTPS 的网页电话就注册不上。证书在就补上
   // 这一段，没证书就跳过只用 WS（不写 WSS，Asterisk 不会报错）。
-  // v1.1.5：这一段如果指着证书原目录（asterisk 读不到）也一并改过来；
-  // 动了传输就要整个重启 Asterisk 才生效（reload 加载不了新传输）。
+  // v1.1.6：这一段里的证书行已经清掉了（Asterisk 对 ws/wss 传输本来
+  // 就忽略它们，只报警告）；动了传输就要整个重启 Asterisk 才生效
+  // （reload 加载不了新传输）。
   const wss = ensureWssSection(pj, opts);
   let transportChanged = false;
   if (wss.added) { pj = wss.text; changed = true; transportChanged = true; }
-  else if (wss.pathsFixed) { pj = wss.text; changed = true; transportChanged = true; }
+  else if (wss.certLinesStripped) { pj = wss.text; changed = true; }
   else if (wss.skipped) console.log('启动检查：没找到证书，先不配 WSS（网页电话用 WS）');
   // v1.1.5：上次改完配置但重启被推迟了（正在通话），磁盘上的配置已经是
   // 新的、文件本身不用改，但跑着的 Asterisk 还是旧配置。直接比对跑着的
@@ -1121,7 +1403,13 @@ async function migrateAsteriskAccounts(opts) {
       }
     } catch (e) {}
   }
-  if (!changed) return { ok: true, changed: false, msg: '账号已经是 ' + users.gw + ' / ' + users.iphone + '，不用改' };
+  // v1.1.6：账号没变也要查 websocket 模块——线上现在就是账号全对、
+  // 模块没跑的状态（chan_sip 抢了 "sip" 协议），不查就永远卡在这里。
+  if (!changed) {
+    const wsFix = await fixWebsocketTransport(opts);
+    if (!wsFix.changed) return { ok: true, changed: false, msg: '账号已经是 ' + users.gw + ' / ' + users.iphone + '，不用改' };
+    return { ok: wsFix.ok, changed: true, msg: '账号不用改；' + wsFix.msg, wsFix };
+  }
   // 备份再写
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
   const bakDir = path.join(BACKUP_ROOT, 'asterisk-backup-' + ts);
@@ -1130,7 +1418,13 @@ async function migrateAsteriskAccounts(opts) {
   if (fs.existsSync(exPath)) fs.copyFileSync(exPath, path.join(bakDir, 'extensions.conf'));
   fs.writeFileSync(pjPath, pj);
   if (fs.existsSync(exPath)) fs.writeFileSync(exPath, ex);
-  const rel = await reloadAsterisk({ needRestart: transportChanged, expectWss: wantWss });
+  // v1.1.6：写完配置先修 websocket 模块（禁 chan_sip、清证书行），它
+  // 自己会决定热修复还是重启；下面 reloadAsterisk 就别再重启一次。
+  const wsFix = await fixWebsocketTransport(opts);
+  if (!wsFix.ok) console.log('WebSocket 模块修复没成：' + wsFix.msg);
+  else if (wsFix.changed) console.log('WebSocket 模块修复：' + wsFix.msg);
+  const alreadyRestarted = wsFix.method === 'restart';
+  const rel = await reloadAsterisk({ needRestart: transportChanged && !alreadyRestarted, expectWss: wantWss });
   console.log('Asterisk 账号迁移：已改成 ' + users.gw + ' / ' + users.iphone + '，生效方式=' + rel.method + '，ok=' + rel.ok);
   // v1.1.4：验一下 WSS 有没有起来（只记日志，不阻塞）。
   try {
@@ -1138,7 +1432,7 @@ async function migrateAsteriskAccounts(opts) {
     const hasWss = /transport-wss/.test(tr.out);
     console.log('Asterisk 传输检查：transport-wss ' + (hasWss ? '已起来（8089）' : '没起来——HTTPS 网页电话仍会注册失败，见 README 第九节'));
   } catch (e) {}
-  return { ok: rel.ok, changed: true, msg: '已改成 ' + users.gw + ' / ' + users.iphone + '（' + rel.method + '）', reload: rel };
+  return { ok: rel.ok && wsFix.ok, changed: true, msg: '已改成 ' + users.gw + ' / ' + users.iphone + '（' + rel.method + '）' + (wsFix.changed ? '；' + wsFix.msg : ''), reload: rel, wsFix };
 }
 
 function injectAsteriskTemplate(txt, users, creds) {
@@ -1173,14 +1467,15 @@ async function applyAsteriskFromZip(tmpDir, creds, opts) {
     throw new Error('Asterisk 模板里还有没注入的占位符');
   }
   // v1.1.5：证书先拷到 /etc/asterisk/ 再配 WSS；模板里的 WSS 段如果还
-  // 指着证书原目录，一律改指 /etc/asterisk/。重写配置本身就会让传输
-  // 重新加载，所以这次一律走整个重启（reload 加载不了新传输）。
+  // 有证书行就清掉（v1.1.6：Asterisk 对 ws/wss 传输忽略这些值）。
+  // 重写配置本身就会让传输重新加载，所以这次一律走整个重启（reload
+  // 加载不了新传输）。
   ensureAsteriskCert(opts);
   const oldPj = fs.existsSync(path.join(AST_DIR, 'pjsip.conf')) ? fs.readFileSync(path.join(AST_DIR, 'pjsip.conf'), 'utf8') : '';
   if (pj.includes('[transport-wss]')) {
     const wss = ensureWssSection(pj, opts);
     pj = wss.text;
-    if (wss.pathsFixed) console.log('Asterisk 配置：WSS 证书路径已改指 /etc/asterisk/');
+    if (wss.certLinesStripped) console.log('Asterisk 配置：WSS 段里的证书行已清掉（Asterisk 本来就忽略它们）');
     if (wss.skipped) {
       pj = stripWssSection(pj);
       console.log('Asterisk 配置：没找到证书，WSS 一段已去掉（网页电话用 WS）');
@@ -1188,7 +1483,7 @@ async function applyAsteriskFromZip(tmpDir, creds, opts) {
   }
   const wantWss = pj.includes('[transport-wss]');
   const oldHasWss = oldPj.includes('[transport-wss]');
-  const transportChanged = wantWss !== oldHasWss || (wantWss && oldPj.includes('/etc/letsencrypt/live/'));
+  const transportChanged = wantWss !== oldHasWss;
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
   const bakDir = path.join(BACKUP_ROOT, 'asterisk-backup-' + ts);
   fs.mkdirSync(bakDir, { recursive: true });
@@ -1198,7 +1493,16 @@ async function applyAsteriskFromZip(tmpDir, creds, opts) {
   fs.writeFileSync(path.join(AST_DIR, 'extensions.conf'), ex);
   const rel = await reloadAsterisk({ needRestart: transportChanged, expectWss: wantWss });
   console.log('Asterisk 配置已用模板重写（' + users.gw + ' / ' + users.iphone + '），生效方式=' + rel.method + '，ok=' + rel.ok);
-  return { ok: rel.ok, changed: true, msg: 'Asterisk 配置已更新（' + users.gw + ' / ' + users.iphone + '，' + rel.method + '）', reload: rel };
+  // v1.1.6：模板重写完再查一次 websocket 模块（chan_sip 抢协议的老问题，
+  // 光重写 pjsip.conf 修不好；这里会禁 chan_sip 并把模块加载起来）。
+  // 失败不阻塞更新（启动迁移还会再试一次），只记日志。
+  let wsFix = null;
+  try {
+    wsFix = await fixWebsocketTransport(opts);
+    if (!wsFix.ok) console.log('WebSocket 模块修复没成：' + wsFix.msg);
+    else if (wsFix.changed) console.log('WebSocket 模块修复：' + wsFix.msg);
+  } catch (e) { console.log('WebSocket 模块检查失败：' + e.message); }
+  return { ok: rel.ok && (!wsFix || wsFix.ok), changed: true, msg: 'Asterisk 配置已更新（' + users.gw + ' / ' + users.iphone + '，' + rel.method + '）' + (wsFix && wsFix.changed ? '；' + wsFix.msg : ''), reload: rel, wsFix };
 }
 // v1.1.3：更新时正在通话就先别装——装完要重启 Asterisk，会把通话掐断。
 // core show channels concise 每行一个通道，PJSIP/ 开头的就是正在走的通话。
@@ -1348,6 +1652,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 500, { ok: false, error: e.message });
     }
   }
+  // v1.1.7：页面上报呼叫失败的原因（SIP 码 / JsSIP cause / 麦克风问题），
+  // 存在内存里，诊断 /api/diagnostics 的 lastCall 一行能看到。只留最近一条。
+  if (req.method === 'POST' && url.pathname === '/api/call-error') {
+    const body = await readBody(req);
+    recordCallError(body.error || '');
+    return sendJson(res, 200, { ok: true });
+  }
   // JsSIP 本地包（v1.1.1 起不再走 unpkg CDN：那地址本身就是 404，手机上也经常连不上）
   if (req.method === 'GET' && url.pathname === '/jssip.min.js') {
     fs.readFile(path.join(__dirname, 'public', 'jssip.min.js'), (e, data) => {
@@ -1431,7 +1742,7 @@ if (require.main === module) {
 }
 
 // 供本地测试用：直接 node 运行时不影响，require 时可调用内部函数。
-module.exports = { migrateAsteriskAccounts, applyAsteriskFromZip, reloadAsterisk, targetUsers, readCredentials, ensureWssSection, stripWssSection, ensureAsteriskCert, injectPagePassword, parseAuthPassword, probeWs, collectDiagnostics, sha256hex, hasActiveCall };
+module.exports = { migrateAsteriskAccounts, applyAsteriskFromZip, reloadAsterisk, targetUsers, readCredentials, ensureWssSection, stripWssSection, stripWssCertLines, ensureAsteriskCert, ensureChanSipDisabled, checkWebsocketModule, fixWebsocketTransport, hasAnyChannel, injectPagePassword, parseAuthPassword, probeWs, collectDiagnostics, sha256hex, hasActiveCall, recordCallError, parseEndpointDtls };
 JS_EOF
 # （密码注入挪到写 index.html 之后了，见下面 HTML_EOF 后面的 PY_INJECT_EOF。
 # v1.1.5：以前注入跑在写页面之前，注入的密码会被写页面的 heredoc 盖掉，
@@ -1604,7 +1915,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
         session.answer({ mediaConstraints: { audio: true, video: false } });
       }
       session.on('ended', function(){ setStatus('已注册（分机 101）'); });
-      session.on('failed', function(){ setStatus('呼叫失败'); });
+      session.on('failed', failCall);
     });
     ua.start();
     setStatus('正在注册…');
@@ -1626,17 +1937,77 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   plus.textContent = '+';
   plus.onclick = function(){ document.getElementById('dialNum').value += '+'; };
   pad.appendChild(plus);
+  // v1.1.7：拨号目标。以前这里不管拨什么都加 +86，拨 *43 就变成了
+  // +86*43——拨号规则里没有这个分机（_+86X. 要求 +86 后面是数字，*
+  // 不是数字），Asterisk 直接回 404，页面只显示“呼叫失败”。Linphone
+  // 拨 *43 没事是因为它不加 +86。现在：* / # 开头的功能码（*43）和
+  // 2-4 位内部分机（101）直接拨，只有真正的电话号码才加 +86。
+  function dialTarget(num){
+    if (num.charAt(0) === '*' || num.charAt(0) === '#') return num;
+    if (/^\d{2,4}$/.test(num)) return num;
+    if (num.charAt(0) === '+') return num;
+    return '+86' + num.replace(/^0/, '');
+  }
+  // v1.1.7：把呼叫失败的原因打出来。以前 failed 只显示“呼叫失败”，
+  // 404（号码不对）和麦克风没授权看起来一模一样，查不出来。
+  // 原因分三类：SIP 状态码（404 号码不存在、488 媒体对不上、403 被
+  // 拒绝）、JsSIP 的 cause（User Denied Media Access = 麦克风没授权、
+  // WebRTC Error = 浏览器 WebRTC 出错）、以及 HTTP 下根本没有麦克风。
+  // 每次失败都记下来（上次呼叫），并上报给服务器，诊断里能看到。
+  var lastCallError = '';
+  function reportCallError(detail){
+    lastCallError = new Date().toISOString() + ' ' + detail;
+    try { fetch(API_BASE + '/api/call-error', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: lastCallError }) }); } catch (e) {}
+  }
+  function callFailedDetail(e){
+    var code = (e && e.response && e.response.status_code) || '';
+    var reason = (e && e.response && e.response.reason_phrase) || '';
+    var cause = (e && e.cause) || '';
+    var d = '呼叫失败' + (code ? '（SIP ' + code + ' ' + reason + '）' : '') + (cause ? '：' + cause : '');
+    if (code === 404) d += ' —— 服务器上没有这个号码/分机，检查拨的号码对不对';
+    else if (code === 488) d += ' —— 媒体协商失败（编码或加密对不上），看诊断里的 DTLS 一行';
+    else if (code === 403) d += ' —— 服务器拒绝了这次呼叫';
+    else if (cause === 'User Denied Media Access') d += ' —— 麦克风没授权：点浏览器地址栏的麦克风图标，允许后再拨';
+    else if (cause === 'WebRTC Error') d += ' —— 浏览器 WebRTC 出错（没麦克风设备也会报这个）';
+    else if (!code && cause) d += ' —— 没收到服务器回音，可能是网络或 WS 断了';
+    return d;
+  }
+  function failCall(e){
+    var d = callFailedDetail(e);
+    setStatus(d);
+    reportCallError(d);
+    console.log('网页电话呼叫失败：' + d);
+  }
   document.getElementById('btnCall').onclick = function(){
     var num = document.getElementById('dialNum').value.trim();
     if (!num) { alert('先输入号码'); return; }
     if (!ua || !ua.isRegistered()) { alert('先点“重新注册”，等状态变“已注册”'); return; }
-    var target = num.startsWith('+') ? num : '+86' + num.replace(/^0/, '');
-    session = ua.call('sip:' + target + '@' + host, { mediaConstraints: { audio: true, video: false } });
+    // v1.1.7：HTTP 下浏览器根本不给麦克风（navigator.mediaDevices 是
+    // 空的），JsSIP 拿麦克风那步直接抛错，INVITE 发不出去、failed 也不
+    // 触发，页面就一直卡在“正在呼叫”。先在这里拦住，明说用 HTTPS。
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      var m = '没法拨打：这个页面是 HTTP，浏览器不给麦克风。请用 HTTPS 打开 https://gfz.yukiomi.cn/gateway/ 再拨打。';
+      setStatus(m);
+      reportCallError(m);
+      return;
+    }
+    var target = dialTarget(num);
+    try {
+      session = ua.call('sip:' + target + '@' + host, { mediaConstraints: { audio: true, video: false } });
+    } catch (err) {
+      failCall({ cause: (err && err.message) || '拨打时出错' });
+      return;
+    }
     setStatus('正在呼叫 ' + target + ' …');
     session.on('progress', function(){ setStatus('振铃中…'); });
     session.on('confirmed', function(){ setStatus('通话中：' + target); });
     session.on('ended', function(){ setStatus('已注册（分机 101）'); });
-    session.on('failed', function(){ setStatus('呼叫失败'); });
+    session.on('failed', failCall);
+    session.on('getusermediafailed', function(err){
+      var d = '呼叫失败：麦克风没授权或没麦克风设备（' + ((err && err.name) || '') + '），点浏览器地址栏的麦克风图标允许后再拨';
+      setStatus(d);
+      reportCallError(d);
+    });
   };
   document.getElementById('btnHang').onclick = function(){
     if (session) { try { session.terminate(); } catch(e){} }
@@ -1698,6 +2069,20 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
         '；页面 vs 密码文件 ' + (pw.pageVsCreds ? '一致 ✓' : '不一致 ✗') +
         (pw.pageHasPlaceholder ? '；页面里的密码还是占位符 ✗' : '') +
         (pw.pjsipHasPlaceholder ? '；服务器配置里的密码还是占位符 ✗' : ''));
+      // v1.1.6：WebSocket 模块在不在跑。没跑时网页电话的 REGISTER 根本
+      // 到不了 PJSIP（被 chan_sip 抢了 "sip" 协议，101 在它那里永远 403），
+      // 先修这个，密码对了也没用。
+      var wm = j.websocketModule || {};
+      L.push('WebSocket 模块：res_pjsip_transport_websocket ' + (wm.wsModuleRunning ? '在跑 ✓' : '没跑 ✗（网页电话的 REGISTER 到不了 PJSIP）') +
+        '；chan_sip ' + (wm.chanSipLoaded ? '还在加载，抢了 sip 协议 ✗' : '没加载 ✓') +
+        (wm.chanSipNoload ? '（modules.conf 已禁）' : '（modules.conf 没禁）'));
+      // v1.1.7：上次呼叫失败的原因 + 101 的 DTLS 状态。拨 *43 失败那次
+      // 页面只写了“呼叫失败”，原因（404 还是麦克风）全丢了，现在留底。
+      if (j.lastCall) L.push('上次呼叫：' + j.lastCall);
+      var dt = j.dtls || {};
+      L.push('DTLS（101）：webrtc ' + (dt.webrtc ? '开 ✓' : '没开 ✗') + '；临时证书 ' +
+        (dt.autoGenerate ? '内存现做 ✓（不用配文件）' : (dt.hasCertFile ? '指定了证书文件 ✓' : '没配 ✗')) +
+        '；加密 ' + (dt.mediaEncryption || '—'));
       (j.nginxBlocks || []).forEach(function(b){
         L.push('Nginx 块（端口 ' + (b.listen.join(', ') || '?') + '，' + (b.serverName || '') + '）：/gateway/ ' +
           (b.hasGateway ? '有 ✓' : '没有 ✗') + '；/gateway/ws ' + (b.hasGatewayWs ? '有 ✓' : '没有 ✗'));
@@ -2032,16 +2417,19 @@ nginx -t && systemctl reload nginx || warn "nginx -t 没过，检查 /etc/nginx/
 
 # ================= 9. 防火墙 + ADB 助手 =================
 log "9/9 开防火墙端口 + 写 ADB 助手"
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+# v1.1.7：以前只在 ufw 已启用时才加规则——ufw 装了但没启用时规则根本
+# 没写进去，以后一启用 ufw，RTP（10000-10100）就被挡住，网页电话能接通
+# 没声音。现在只要装了 ufw 就写规则（规则存在 /etc/ufw 里，启用后生效）。
+if command -v ufw >/dev/null 2>&1; then
   ufw allow 5060/udp comment 'gsm2sip SIP' || true
   ufw allow 8080/tcp comment 'gsm2sip dashboard' || true
   ufw allow 8000/tcp comment 'gsm2sip screen direct' || true
   ufw allow 8088/tcp comment 'gsm2sip WS' || true
   ufw allow 8089/tcp comment 'gsm2sip WSS' || true
   ufw allow 10000:10100/udp comment 'gsm2sip RTP' || true
-  echo "ufw 已放行 5060、8080、8000、8088、8089、10000-10100"
+  echo "ufw 已放行 5060、8080、8000、8088、8089、10000-10100（ufw 没启用时规则也已写好，启用后生效）"
 else
-  echo "ufw 没开或没装，跳过（云厂商安全组里也要放行这些端口）"
+  echo "ufw 没装，跳过（云厂商安全组里也要放行这些端口）"
 fi
 
 cat > /usr/local/bin/gateway-adb-connect.sh <<'ADB_EOF'
