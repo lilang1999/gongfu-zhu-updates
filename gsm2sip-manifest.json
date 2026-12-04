@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.5",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.5.zip",
-  "sha256": "63213533d85cebbcfae31fd4f7660870137442b37d5efd6b7be46a54b6928f06",
-  "notes": "MESSAGE 只看 MESSAGE 的抓包版：v1.2.4 抓包 40 秒抓了 15945 行，但过滤条件是 MESSAGE 或 SIP/2.0 401——UDP 5060 正被扫描器狂刷 REGISTER（158.69.232.82/.83、51.89.235.147、169.58.207.225 试 100/114/151/234/303/1000/300000，全被 401 挡下，没得逞），REGISTER 的 401 把结果淹了，页面只显示最后 120 行，全是扫描噪音，网关的 MESSAGE 包埋在前面看不见。本版 analyzeSipTrace 只认 MESSAGE（请求行 MESSAGE sip:，或 CSeq 方法是 MESSAGE 的回包 401/202，再加 distributor 的 MESSAGE 认证失败 NOTICE 行），REGISTER 401 只计数不进结果，并报窗口总行数、MESSAGE 包数、REGISTER 401 数和扫描来源 TOP 5 IP；120 行上限只截过滤后的 MESSAGE 包。没抓到 MESSAGE 时明说并提示去看 GT5 App Logs 里的 “SMS: forwarding”。短信 401 本身还没修——抓包就是为了看真包，拨号规则、pjsip 配置、短信收发逻辑都没动，只修抓包过滤。logger.conf 自愈（v1.2.4）还在。"
+  "version": "1.2.6",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.6.zip",
+  "sha256": "2b4d57e0c0810380434f6aebb84caa48faf9d10aedc196c1b9b471681d10786e",
+  "notes": "短信 401 的 IP 识别修法：GT5 App 发 MESSAGE 的摘要手算核对过是对的，REGISTER 同样密码也能过，号码里的 + 也排除了（裸号 18808580109 照样 401），根因在 Asterisk 这边认端点——MESSAGE 的 From 是短信发件人（如 10086291）不是端点名，auth_username 认端点对 MESSAGE 不生效。本版 pjsip.conf 模板加 [lilang888-identify]（match=175.205.225.0/24，网关现在是 175.205.225.158，家里 WiFi 公网 IP 同网段换地址不用改配置），从这个网段来的请求直接当成网关，不再走摘要认证；控制台启动时自愈补段（ensureGatewayIdentify，串在账号迁移后面，两个函数都改 pjsip.conf，并行会竞态），已在就什么都不做，match 不对只改 match，补完 pjsip reload 一次（不用重启、不断通话）。拨号规则、短信收发逻辑、抓包都没动，只加识别。logger.conf 自愈（v1.2.4）和 MESSAGE 抓包过滤（v1.2.5）还在。"
 }
