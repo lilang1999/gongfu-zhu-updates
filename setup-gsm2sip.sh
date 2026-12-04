@@ -69,7 +69,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.2.0"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.2.1"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -407,6 +407,24 @@ exten => _+86X.,1,NoOp(Incoming SMS for ${EXTEN} from ${MESSAGE(from)})
  same => n,MessageSend(pjsip:__IPHONE_USER__,${MESSAGE(from)},${MESSAGE(body)})
  same => n,MessageSend(pjsip:101,${MESSAGE(from)},${MESSAGE(body)})
  same => n,Hangup()
+; v1.2.1：兜底——网关发来的 MESSAGE 的 Request-URI 不一定是 +86 开头的
+; SIM 号码（可能是去 +86 的裸号 18808580109，也可能是它自己的用户名）。
+; 拨号规则里只有 _+86X. 时，这种 MESSAGE 找不到分机，Asterisk 直接回
+; 404，短信悄悄丢了，收件箱永远是空的——发件人那边还以为发出去了。
+; 两个兜底分机（裸号 / 字母开头）都存文件再转发，和上面一样。
+; 注意：故意不用 _. 做全兜底——_. 也会匹配挂机分机 h，MESSAGE 通道挂断时
+; 可能再跑一遍，短信会重复存、重复转发。_X. 和 _[a-zA-Z]. 都至少 2 个
+; 字符，h/s 这种单字母分机撞不上。
+exten => _X.,1,NoOp(Incoming SMS (bare number) for ${EXTEN} from ${MESSAGE(from)})
+ same => n,System(/usr/bin/python3 /usr/local/bin/sms-store.py "${EXTEN}" "${MESSAGE(from)}" "${MESSAGE(body)}")
+ same => n,MessageSend(pjsip:__IPHONE_USER__,${MESSAGE(from)},${MESSAGE(body)})
+ same => n,MessageSend(pjsip:101,${MESSAGE(from)},${MESSAGE(body)})
+ same => n,Hangup()
+exten => _[a-zA-Z].,1,NoOp(Incoming SMS (non-numeric Request-URI) for ${EXTEN} from ${MESSAGE(from)})
+ same => n,System(/usr/bin/python3 /usr/local/bin/sms-store.py "${EXTEN}" "${MESSAGE(from)}" "${MESSAGE(body)}")
+ same => n,MessageSend(pjsip:__IPHONE_USER__,${MESSAGE(from)},${MESSAGE(body)})
+ same => n,MessageSend(pjsip:101,${MESSAGE(from)},${MESSAGE(body)})
+ same => n,Hangup()
 
 [sms-out]
 ; iPhone / 网页电话 -> 网关：MESSAGE 的 Request-URI 就是收件人号码。
@@ -637,6 +655,14 @@ function run(cmd) {
   });
 }
 // AMI：登录后发一个 Action，等 Response 再断开
+// v1.2.1：AMI 报错要把原文带回来。以前不管什么错都只报“AMI 返回错误”，
+// 页面上完全看不出是 tech 名不对、权限不够还是网关没回音，排错只能猜。
+// AMI 的错误应答里本来就带 Message: 行（如 "Message technology not
+// found."），这里把它抠出来返回，页面和诊断里直接能看到。
+function amiErrorText(buf) {
+  const m = String(buf || '').match(/Message: ([^\r\n]*)/);
+  return m ? m[1].trim() : '';
+}
 function amiAction(lines) {
   return new Promise((resolve) => {
     const sock = net.connect(AMI_PORT, AMI_HOST, () => {
@@ -659,16 +685,65 @@ function amiAction(lines) {
           loggedIn = true; buf = '';
           sock.write(lines.join('\r\n') + '\r\n\r\n');
         } else if (/Response: Error/.test(buf)) {
-          clearTimeout(timer); finish(false, 'AMI 登录失败');
+          clearTimeout(timer); finish(false, 'AMI 登录失败' + (amiErrorText(buf) ? '：' + amiErrorText(buf) : ''));
         }
         return;
       }
       if (/Response: Success/.test(buf)) { clearTimeout(timer); finish(true, '已发送'); }
-      else if (/Response: Error/.test(buf)) { clearTimeout(timer); finish(false, 'AMI 返回错误'); }
+      else if (/Response: Error/.test(buf)) { clearTimeout(timer); finish(false, 'AMI 返回错误' + (amiErrorText(buf) ? '：' + amiErrorText(buf) : '')); }
     });
     sock.on('error', (e) => { clearTimeout(timer); finish(false, 'AMI 连接失败：' + e.message); });
     sock.on('close', () => { if (!done) { clearTimeout(timer); finish(false, 'AMI 连接断开'); } });
   });
+}
+// v1.2.1：最近一次短信发送尝试（诊断里显示，只记时间/号码/结果，不记正文）。
+let lastSmsSend = '';
+function recordSmsSend(s) { lastSmsSend = String(s || '').slice(0, 500); return lastSmsSend; }
+// v1.2.1：AMI 探针（诊断用，不发真短信）。查三件事：
+//   1) AMI 端口连不连得上、dashboard 这个账号登不登得上；
+//   2) manager show user dashboard 看 write 权限里有没有 message——
+//      没有它，MessageSend 在 AMI 层就被拒（Permission denied）；
+//   3) 失败时返回原文，页面上直接能看到。
+// 注意：这里只探连接和权限，不发测试短信（发了就真发出去了）。
+async function probeAmi() {
+  const creds = readCredentials();
+  const out = { connected: false, loginOk: false, error: '', userWrite: '', canMessageSend: false };
+  if (!creds.AMI_PASS) { out.error = '密码文件里没有 AMI_PASS'; return out; }
+  const r = await new Promise((resolve) => {
+    let buf = '';
+    let done = false;
+    let sock = null;
+    const finish = (o) => {
+      if (done) return; done = true;
+      try { if (sock) sock.destroy(); } catch (e) {}
+      resolve(o);
+    };
+    const timer = setTimeout(() => finish({ connected: false, loginOk: false, error: 'AMI 连接超时（15 秒）' }), 15000);
+    try {
+      sock = net.connect(AMI_PORT, AMI_HOST, () => {
+        sock.write('Action: Login\r\nUsername: ' + AMI_USER + '\r\nSecret: ' + creds.AMI_PASS + '\r\n\r\n');
+      });
+    } catch (e) { clearTimeout(timer); return resolve({ connected: false, loginOk: false, error: 'AMI 连接失败：' + e.message }); }
+    sock.on('data', (chunk) => {
+      buf += chunk.toString();
+      if (/Response: Success/.test(buf) && /Message: Authentication accepted/.test(buf)) {
+        clearTimeout(timer); finish({ connected: true, loginOk: true, error: '' });
+      } else if (/Response: Error/.test(buf)) {
+        clearTimeout(timer); finish({ connected: true, loginOk: false, error: 'AMI 登录失败' + (amiErrorText(buf) ? '：' + amiErrorText(buf) : '') });
+      }
+    });
+    sock.on('error', (e) => { clearTimeout(timer); finish({ connected: false, loginOk: false, error: 'AMI 连接失败：' + e.message }); });
+    sock.on('close', () => { if (!done) { clearTimeout(timer); finish({ connected: false, loginOk: false, error: 'AMI 连接断开' }); } });
+  });
+  Object.assign(out, r);
+  if (!out.loginOk) return out;
+  // manager show user dashboard：看 write 权限
+  const mu = await run('asterisk -rx "manager show user ' + AMI_USER + '" 2>&1');
+  const m = String(mu.out || '').match(/^\s*Write:\s*(.+?)\s*$/m);
+  out.userWrite = m ? m[1] : '';
+  out.canMessageSend = /(^|,)\s*message\s*(,|$)|(^|\s)all(\s|,|$)/i.test(out.userWrite);
+  if (!out.canMessageSend && !out.userWrite) out.error = 'manager show user 没读到 Write 权限';
+  return out;
 }
 function isValidPhone(s) {
   return typeof s === 'string' && /^\+?[0-9]{7,15}$/.test(s.trim());
@@ -905,6 +980,43 @@ function probeWs(port, useTls) {
     } catch (e) { finish({ ok: false, status: '', error: e.message }); }
   });
 }
+// v1.2.1：短信诊断。收件箱文件、存短信脚本、AMI 探针、最近一次收发、
+// 拨号规则里的 sms 段。以前诊断区完全没有短信和 AMI 的内容，短信发不出去
+// 只能猜是网关问题还是服务器问题，现在页面上直接能看到。
+// 注意：这里只给条数、时间、发件人，不给短信正文。
+async function collectSmsDiag() {
+  const out = {
+    inboxExists: false, inboxCount: 0, inboxMtime: '', lastReceived: '',
+    storeExists: false, storeExecutable: false,
+    ami: { connected: false, loginOk: false, error: '', userWrite: '', canMessageSend: false },
+    lastSend: lastSmsSend || '',
+    dialplanSmsIn: '', dialplanSmsOut: '',
+  };
+  try {
+    const st = fs.statSync(SMS_FILE);
+    out.inboxExists = true;
+    out.inboxMtime = st.mtime.toISOString();
+    try {
+      const list = JSON.parse(fs.readFileSync(SMS_FILE, 'utf8') || '[]');
+      if (Array.isArray(list)) {
+        out.inboxCount = list.length;
+        const last = list[list.length - 1];
+        if (last) out.lastReceived = (last.time || '') + ' ' + (last.from || '') + ' → ' + (last.to || '');
+      }
+    } catch (e) {}
+  } catch (e) {}
+  try {
+    const s = fs.statSync('/usr/local/bin/sms-store.py');
+    out.storeExists = true;
+    out.storeExecutable = (s.mode & 0o111) !== 0;
+  } catch (e) {}
+  out.ami = await probeAmi();
+  const di = await run('asterisk -rx "dialplan show sms-incoming" 2>&1');
+  out.dialplanSmsIn = String(di.out || '').trim().slice(0, 2000);
+  const dout = await run('asterisk -rx "dialplan show sms-out" 2>&1');
+  out.dialplanSmsOut = String(dout.out || '').trim().slice(0, 2000);
+  return out;
+}
 // collectDiagnostics：/api/diagnostics 的事实来源。密码只比哈希，不返回明文。
 async function collectDiagnostics() {
   const creds = readCredentials();
@@ -918,7 +1030,7 @@ async function collectDiagnostics() {
   const pagePassMatch = pageTxt.match(/SIP_PASS\s*=\s*'([^']*)'/);
   const pagePass = pagePassMatch ? pagePassMatch[1] : '';
   const hash = (s) => (s ? sha256hex(s).slice(0, 12) : '');
-  const [ws, wss, transports, endpoints, contacts, listening, nginxT, httpConf, astLog, wsModule] = await Promise.all([
+  const [ws, wss, transports, endpoints, contacts, listening, nginxT, httpConf, astLog, wsModule, smsDiag] = await Promise.all([
     probeWs(8088, false),
     probeWs(8089, true),
     run('asterisk -rx "pjsip show transports" 2>&1'),
@@ -932,6 +1044,8 @@ async function collectDiagnostics() {
     // 时网页电话的 REGISTER 根本到不了 PJSIP（被 chan_sip 抢了 "sip"
     // 协议，101 在它那里永远 403），诊断里必须一眼看到。
     checkWebsocketModule(),
+    // v1.2.1：短信 + AMI 诊断（收件箱文件、存短信脚本、AMI 探针、最近收发）。
+    collectSmsDiag(),
   ]);
   // Nginx：哪个 server 块里有 /gateway/ws（只看 443 的块有没有）。
   const nginxBlocks = [];
@@ -986,6 +1100,9 @@ async function collectDiagnostics() {
     // DTLS 配置本身已查过源码没问题（webrtc=yes 含加密，临时证书内存现做），
     // 这里只显示，方便以后排错时一眼看到。
     lastCall: lastCallError || '',
+    // v1.2.1：短信 + AMI 诊断（收件箱文件、存短信脚本、AMI 探针、最近收发、
+    // 拨号规则里的 sms 段）。短信出问题时页面上直接能看到，不用再猜。
+    sms: smsDiag,
     dtls: (function () {
       const d = parseEndpointDtls(pjTxt);
       return {
@@ -1735,12 +1852,23 @@ const server = http.createServer(async (req, res) => {
     }
     // 目标号码先补 +86（国内号），再经网关发出去
     const dest = to.startsWith('+') ? to : '+86' + to.replace(/^0/, '');
+    // v1.2.1：AMI MessageSend 的 To 必须是 pjsip:PJSIP/号码@网关。
+    // 以前写的是 PJSIP/网关/号码——AMI 里 tech 名是冒号前那段（main/message.c
+    // action_messagesend：strsep(to, ":") 再 strcmp 找 tech），整串里没冒号，
+    // tech 名就变成整串 "PJSIP/lilang888/+8618808580108"，找不到就回
+    // "Message technology not found."，页面只看到一句“AMI 返回错误”。
+    // 根因和 v1.1.9 的 dialplan 修法是同一个：斜杠后面那段是 AOR/端点，
+    // 不是被叫号；正确形式是 PJSIP/号码@网关（res_pjsip_messaging.c 的
+    // MessageDestinationInfo 文档原话：pjsip:PJSIP/8005551212@myprovider）。
+    // 正文走 Base64Body：Body 里换行会冲坏 AMI 协议分帧，多行短信发不出去；
+    // Base64Body 由 Asterisk 先解码再当正文发，优先于 Body。
     const r = await amiAction([
       'Action: MessageSend',
-      'To: PJSIP/' + GW_ENDPOINT + '/' + dest,
+      'To: pjsip:PJSIP/' + dest + '@' + GW_ENDPOINT,
       'From: sip:101@127.0.0.1',
-      'Body: ' + text,
+      'Base64Body: ' + Buffer.from(text, 'utf8').toString('base64'),
     ]);
+    recordSmsSend(new Date().toISOString() + ' 发给 ' + dest + '：' + (r.ok ? '成功' : r.msg));
     return sendJson(res, r.ok ? 200 : 500, { ok: r.ok, msg: r.msg });
   }
   if (req.method === 'POST' && url.pathname === '/api/adb/connect') {
@@ -1772,7 +1900,7 @@ if (require.main === module) {
 }
 
 // 供本地测试用：直接 node 运行时不影响，require 时可调用内部函数。
-module.exports = { migrateAsteriskAccounts, applyAsteriskFromZip, reloadAsterisk, targetUsers, readCredentials, ensureWssSection, stripWssSection, stripWssCertLines, ensureAsteriskCert, ensureChanSipDisabled, checkWebsocketModule, fixWebsocketTransport, hasAnyChannel, injectPagePassword, parseAuthPassword, probeWs, collectDiagnostics, sha256hex, hasActiveCall, recordCallError, parseEndpointDtls };
+module.exports = { migrateAsteriskAccounts, applyAsteriskFromZip, reloadAsterisk, targetUsers, readCredentials, ensureWssSection, stripWssSection, stripWssCertLines, ensureAsteriskCert, ensureChanSipDisabled, checkWebsocketModule, fixWebsocketTransport, hasAnyChannel, injectPagePassword, parseAuthPassword, probeWs, collectDiagnostics, sha256hex, hasActiveCall, recordCallError, parseEndpointDtls, amiErrorText, amiAction, probeAmi, collectSmsDiag, recordSmsSend };
 JS_EOF
 # （密码注入挪到写 index.html 之后了，见下面 HTML_EOF 后面的 PY_INJECT_EOF。
 # v1.1.5：以前注入跑在写页面之前，注入的密码会被写页面的 heredoc 盖掉，
@@ -2682,6 +2810,18 @@ iframe{width:100%;height:480px;border:1px solid #2c2c2e;border-radius:10px;backg
       L.push('DTLS（101）：webrtc ' + (dt.webrtc ? '开 ✓' : '没开 ✗') + '；临时证书 ' +
         (dt.autoGenerate ? '内存现做 ✓（不用配文件）' : (dt.hasCertFile ? '指定了证书文件 ✓' : '没配 ✗')) +
         '；加密 ' + (dt.mediaEncryption || '—'));
+      // v1.2.1：短信 + AMI 诊断。以前诊断区完全没有短信和 AMI 的内容，
+      // 短信发不出去只能猜是网关问题还是服务器问题，现在直接看得到。
+      var sm = j.sms || {};
+      var sa = sm.ami || {};
+      L.push('AMI：' + (sa.loginOk ? 'dashboard 登录成功 ✓' : '登录失败 ✗（' + (sa.error || '连不上') + '）') +
+        '；MessageSend 权限 ' + (sa.canMessageSend ? '有 ✓（write 里有 message）' : '没有 ✗（write：' + (sa.userWrite || '没读到') + '）'));
+      L.push('短信收件箱：' + (sm.inboxExists ? ('文件在 ✓，' + sm.inboxCount + ' 条，上次写入 ' + (sm.inboxMtime || '').replace('T', ' ').replace('Z', '')) : '文件不存在（还没收到过短信，或存短信脚本没跑过）') +
+        (sm.lastReceived ? '；最近一条：' + sm.lastReceived : ''));
+      L.push('存短信脚本：' + (sm.storeExists ? ('/usr/local/bin/sms-store.py 在' + (sm.storeExecutable ? ' ✓' : '（没执行权限 ✗）')) : '不在 ✗（更新包没装上或被删了）'));
+      if (sm.lastSend) L.push('最近一次发短信：' + sm.lastSend);
+      if (sm.dialplanSmsIn) L.push('--- 拨号规则 sms-incoming ---\n' + sm.dialplanSmsIn.trim());
+      if (sm.dialplanSmsOut) L.push('--- 拨号规则 sms-out ---\n' + sm.dialplanSmsOut.trim());
       (j.nginxBlocks || []).forEach(function(b){
         L.push('Nginx 块（端口 ' + (b.listen.join(', ') || '?') + '，' + (b.serverName || '') + '）：/gateway/ ' +
           (b.hasGateway ? '有 ✓' : '没有 ✗') + '；/gateway/ws ' + (b.hasGatewayWs ? '有 ✓' : '没有 ✗'));

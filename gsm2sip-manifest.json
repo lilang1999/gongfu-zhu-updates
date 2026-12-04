@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.0",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.0.zip",
-  "sha256": "7df1e02245b839b5cfc13ded18b3de8b083961123050cbba3818cf81b9122342",
-  "notes": "修外呼拨号时听不到回铃音：网关只回 180 Ringing 且不带 SDP（无早期媒体），甚至什么都不回直到接通，Asterisk 没有音频可传给主叫。外呼 Dial 加 r（Asterisk 一开始就给主叫发 180），页面收到 progress 就用 Web Audio 播 450Hz、1秒响4秒停的中国回铃音；远端真音频一到就停本地音；3 秒没收到任何信令也播本地音兜底。对方正忙（486）/暂时无法接通（480）/无人接听（408）时播 3 秒忙音并写明原因。另：页面重做成 iOS 风格深色拨号器——黑底、圆键拨号盘（带字母，长按 0 出 +）、大绿拨打键、底部 5 个标签（短信息/最近通话/拨号键盘/通讯录/更多），短信未读角标、通话记录、通讯录（本机存），屏幕/状态/诊断/更新都收进“更多”。另修“上次检查”永远是 —：loadVer 不再把时间写回空。"
+  "version": "1.2.1",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.1.zip",
+  "sha256": "2945bba098eff6c069d07aef3c49e8cbdaa78998c231ea34c62e7aa3a627a995",
+  "notes": "修短信双向不通（首次实测短信就失败）：发不出——控制台经 AMI 发 MessageSend 时 To 写的是 PJSIP/网关/号码，AMI 里 tech 名是冒号前那段（main/message.c action_messagesend：strsep(to, \":\") 再 strcmp 找 tech），整串没冒号，tech 名变成整串，找不到就回 \"Message technology not found.\"，页面只看到一句“AMI 返回错误”。改成 pjsip:PJSIP/号码@网关（和 v1.1.9 的 dialplan 修法同一个根因）；正文改走 Base64Body（Body 里换行会冲坏 AMI 分帧）；AMI 报错原文现在带回页面，不再只报一句笼统的错。收不到——[sms-incoming] 只有 _+86X.，网关发来的 MESSAGE 的 Request-URI 不是 +86 号码时（裸号或用户名）找不到分机，Asterisk 直接回 404，短信悄悄丢了；加 _X. 和 _[a-zA-Z]. 两个兜底分机（都存文件再转发；故意不用 _.，它会匹配挂机分机 h 导致重复存发）。另：诊断区补短信 + AMI——AMI 连通/登录/MessageSend 权限、收件箱文件（存在与否/条数/最后写入时间）、存短信脚本、最近一次短信收发结果、拨号规则里的 sms 段，短信出问题页面上直接能看到。"
 }
