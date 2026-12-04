@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.0",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.0.zip",
-  "sha256": "a79e293d409e33b982580398c199cf46e978615591325c98b7116289c681065f",
-  "notes": "控制台一键更新：新增版本检查与更新弹窗；修网页电话密码（旧版写死的密码和服务器对不上，更新后自动修好）；脚本已加 build-essential（ws-scrcpy 不再缺 make）。"
+  "version": "1.1.1",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.1.zip",
+  "sha256": "1e00903fe8585812c351c49513045d3b0fa46e047f8b6cc35dd28c1e153348ec",
+  "notes": "修网页电话 JsSIP 加载失败：之前页面从 unpkg CDN 引用 JsSIP，那个地址本身就是 404，手机上也经常连不上；现在 JsSIP（v3.10.1）打包在控制台本地，不再依赖任何外部 CDN，刷新就能打电话。从 v1.1.0 一键更新过来也会自动补齐，不用手动跑脚本。"
 }
