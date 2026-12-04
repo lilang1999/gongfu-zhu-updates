@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.2",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.2.zip",
-  "sha256": "202d62428a8853e4080d85a2d89f1cb6dfdc22ec4f2bb7967e30d7572e7bc3ad",
-  "notes": "账号改成网关 lilang888 / 123456、Linphone lilang / 123456，一键更新自动生效，不用再跑命令：更新完控制台重启时自动把 Asterisk 账号改过去并 reload（不行就重启 Asterisk 再验），以后重装脚本也不会再改回 gateway-gw1 / 100。"
+  "version": "1.1.3",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.3.zip",
+  "sha256": "1014a36da3dd53112bc321b99fcffa41cb1ac99421b6e9fe84f2840b3adfd098",
+  "notes": "全自动更新，不用点、不用跑命令：控制台检测到新版就 10 秒倒计时自动安装（点“稍后”就 10 分钟后再装）；正在通话时等打完再装。检测改成 jsDelivr 和 raw GitHub 两个源并行、取更新的那个，再也不怕 jsDelivr 缓存卡在旧版说“已经是最新”。"
 }

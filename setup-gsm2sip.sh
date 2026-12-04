@@ -21,7 +21,7 @@
 #   SIM：18808580109，国际格式 +8618808580109。
 #   音频策略已验证：incall_music_uplink + Telephony Tx 都有。
 #
-# 版本：v1.1.0（一键更新：控制台里点“检查更新”就能装新版，
+# 版本：v1.1.3（全自动更新：控制台检测到新版就倒计时自动安装，
 #   和功夫豬的推送更新一样，见 README 第十节）。
 #   控制台源码的事实来源是 src/server.js、src/index.html、src/sms-store.py，
 #   改源码只改 src/，再跑 python3 sync-setup.py 同步进这个脚本。
@@ -64,7 +64,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.1.2"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.1.3"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -434,8 +434,9 @@ cat > "$DASH_DIR/server.js" <<'JS_EOF'
 // 端口 8081（本机），Nginx 对外是 8080 或 https://gfz.yukiomi.cn/gateway/
 // 功能：/api/status 查 Asterisk 和 ADB；/api/sms/* 收发短信（走 AMI）；
 //       /api/adb/connect 让服务器连上手机的 ADB（屏幕要用）。
-//       /api/version、/api/update/*：一键更新（和功夫豬一样的推送更新：
-//       GitHub 上推新版 manifest，控制台里点一下就安装，不用再跑 Termius）。
+//       /api/version、/api/update/*：全自动更新（v1.1.3 起）：
+//       GitHub 上推新版 manifest，控制台自己检测到就倒计时自动安装，
+//       不用点、不用跑 Termius；正在通话时等打完再装。
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
@@ -457,7 +458,8 @@ const GW_ENDPOINT = 'lilang888';   // v1.1.2 起网关账号是 lilang888（短�
 const VERSION_FILE = path.join(__dirname, 'version.json');
 const BAKED_VERSION = '__VERSION__';   // 安装时 setup 脚本替换（只改这一行）
 const UPDATE_MANIFEST_URL = process.env.UPDATE_MANIFEST_URL || '__MANIFEST_URL__';  // 安装时 setup 脚本替换（只改这一行），默认 jsDelivr
-const MANIFEST_CACHE_MS = 2 * 60 * 1000;  // manifest 缓存 2 分钟
+const RAW_MANIFEST_URL = 'https://raw.githubusercontent.com/lilang1999/gongfu-zhu-updates/main/gsm2sip-manifest.json';
+const MANIFEST_CACHE_MS = 2 * 60 * 1000;  // manifest 缓存 2 分钟（按源分别缓存）
 const MAX_ZIP_BYTES = 10 * 1024 * 1024;   // 更新包上限 10MB
 const BACKUP_KEEP = 3;                    // 备份只留最近 3 份
 const DASH_DIR = __dirname;
@@ -587,24 +589,36 @@ function fetchJson(url, timeoutMs) {
     req.on('error', reject);
   });
 }
-let manifestCache = { at: 0, data: null };
-async function fetchManifest(force) {
+// v1.1.3：jsDelivr 的 @main 缓存经常卡在旧版（实测 v1.1.2 推了半小时
+// jsDelivr 还返回 1.1.0，控制台就以为“已经是最新版”）。旧逻辑是按顺序
+// 试、拿到一份就返回，旧缓存直接把新版藏起来。改成两个源并行拉，取版本
+// 号更新的那份；各自缓存 2 分钟，旧缓存再也不遮住新结果。
+// 哪个源赢了记在 _source 上，checkUpdate 会把它返回给页面显示。
+let manifestCaches = {};  // url -> { at, data }
+async function fetchOneManifest(url, force) {
   const now = Date.now();
-  if (!force && manifestCache.data && now - manifestCache.at < MANIFEST_CACHE_MS) return manifestCache.data;
-  // 主用 jsDelivr（台湾服务器快），备用 raw.githubusercontent.com
-  const urls = [UPDATE_MANIFEST_URL];
-  const raw = 'https://raw.githubusercontent.com/lilang1999/gongfu-zhu-updates/main/gsm2sip-manifest.json';
-  if (!urls.includes(raw)) urls.push(raw);
-  let lastErr = null;
-  for (const u of urls) {
-    try {
-      const m = await fetchJson(u);
-      if (!m || !m.version || !m.zipUrl || !m.sha256) throw new Error('manifest 缺 version/zipUrl/sha256');
-      manifestCache = { at: now, data: m };
-      return m;
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr || new Error('manifest 拉取失败');
+  const c = manifestCaches[url];
+  if (!force && c && c.data && now - c.at < MANIFEST_CACHE_MS) return c.data;
+  const m = await fetchJson(url);
+  if (!m || !m.version || !m.zipUrl || !m.sha256) throw new Error('manifest 缺 version/zipUrl/sha256');
+  manifestCaches[url] = { at: now, data: m };
+  return m;
+}
+async function fetchManifest(force) {
+  const urls = [];
+  if (UPDATE_MANIFEST_URL) urls.push(UPDATE_MANIFEST_URL);
+  if (!urls.includes(RAW_MANIFEST_URL)) urls.push(RAW_MANIFEST_URL);
+  const results = await Promise.all(urls.map((u) => fetchOneManifest(u, force).then(
+    (m) => ({ ok: true, url: u, m }),
+    (e) => ({ ok: false, url: u, err: e })
+  )));
+  const good = results.filter((r) => r.ok);
+  if (!good.length) throw (results[0] && results[0].err) || new Error('manifest 拉取失败');
+  let best = good[0];
+  for (const r of good) if (cmpVer(r.m.version, best.m.version) > 0) best = r;
+  best.m._source = best.url.indexOf('raw.githubusercontent') !== -1 ? 'raw' : 'jsdelivr';
+  console.log('manifest：最新 v' + best.m.version + '（来自 ' + best.m._source + '；各源：' + results.map((r) => (r.ok ? ('v' + r.m.version) : '失败')).join(' / ') + '）');
+  return best.m;
 }
 let updateState = { updating: false, lastCheck: null, lastError: null };
 async function checkUpdate() {
@@ -614,7 +628,7 @@ async function checkUpdate() {
     const available = cmpVer(m.version, cur) > 0;
     updateState.lastCheck = new Date().toISOString();
     updateState.lastError = null;
-    return { ok: true, current: cur, latest: m.version, available, zipUrl: m.zipUrl, sha256: m.sha256, notes: m.notes || '' };
+    return { ok: true, current: cur, latest: m.version, available, zipUrl: m.zipUrl, sha256: m.sha256, notes: m.notes || '', source: m._source || '', checkedAt: updateState.lastCheck };
   } catch (e) {
     updateState.lastError = e.message;
     return { ok: false, current: cur, latest: null, available: false, error: e.message };
@@ -825,6 +839,13 @@ async function applyAsteriskFromZip(tmpDir, creds) {
   console.log('Asterisk 配置已用模板重写（' + users.gw + ' / ' + users.iphone + '），生效方式=' + rel.method + '，ok=' + rel.ok);
   return { ok: rel.ok, changed: true, msg: 'Asterisk 配置已更新（' + users.gw + ' / ' + users.iphone + '，' + rel.method + '）', reload: rel };
 }
+// v1.1.3：更新时正在通话就先别装——装完要重启 Asterisk，会把通话掐断。
+// core show channels concise 每行一个通道，PJSIP/ 开头的就是正在走的通话。
+async function hasActiveCall() {
+  const r = await run('asterisk -rx "core show channels concise" 2>&1');
+  if (!r.ok) return false;  // Asterisk 不在 / 查不到就当没通话，别挡住更新
+  return r.out.split('\n').some((l) => /^PJSIP\//.test(l.trim()));
+}
 async function doUpdate(res) {
   if (updateState.updating) { sendJson(res, 409, { ok: false, msg: '正在更新，别重复点' }); return; }
   updateState.updating = true;
@@ -833,6 +854,10 @@ async function doUpdate(res) {
     const chk = await checkUpdate();
     if (!chk.ok) { updateState.updating = false; return send(500, { ok: false, msg: '检查更新失败：' + (chk.error || '') }); }
     if (!chk.available) { updateState.updating = false; return send(200, { ok: false, msg: '已经是最新版 ' + chk.current }); }
+    if (await hasActiveCall()) {
+      updateState.updating = false;
+      return send(409, { ok: false, busy: true, retryAfter: 60, msg: '正在通话，等打完再装（60 秒后自动再试）' });
+    }
     const m = await fetchManifest(true);
     const zipPath = '/tmp/gsm2sip-update-' + m.version + '.zip';
     await downloadFile(m.zipUrl, zipPath, MAX_ZIP_BYTES);
@@ -1080,10 +1105,7 @@ input,textarea,select{width:100%;padding:8px;border:1px solid #ccc;border-radius
 .sms small{color:#888}
 iframe{width:100%;height:520px;border:1px solid #ccc;border-radius:8px;background:#000}
 pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-height:200px;font-size:12px}
-#updateModal{display:none;position:fixed;left:0;top:0;width:100%;height:100%;background:rgba(0,0,0,.5);z-index:99}
-#updateModal .box{background:#fff;max-width:420px;margin:120px auto;padding:20px;border-radius:12px}
-#updateModal h3{margin:0 0 10px}
-#updateModal p{font-size:13px;color:#555}
+#autoUpdBanner button.ghost{background:#fff;color:#222}
 @media(max-width:700px){main{grid-template-columns:1fr}}
 </style>
 </head>
@@ -1093,7 +1115,13 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   <p>GT5 网关（+8618808580109）· 电话走 GSM · 短信走 SIP · 屏幕走 ADB / scrcpy
   · <span id="verBadge">v…</span>
   <button id="btnCheckUpdate" style="padding:2px 10px;margin-left:6px">检查更新</button></p>
+  <p id="updateLine" style="font-size:12px;opacity:.85;margin:4px 0 0">上次检查：— · 当前 v… · 最新 v…</p>
 </header>
+<div id="autoUpdBanner" style="display:none;background:#2F4F3E;color:#fff;padding:10px 18px;font-size:14px">
+  <span id="autoUpdText"></span>
+  <button id="btnUpdNow" style="margin-left:10px;padding:4px 12px">立即安装</button>
+  <button id="btnUpdLater" class="ghost" style="padding:4px 12px">稍后</button>
+</div>
 <main>
   <div class="card">
     <h2>电话（网页电话，分机 101）</h2>
@@ -1132,16 +1160,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     <pre id="statusOut">点“刷新状态”查看 Asterisk 端点和 ADB 设备。</pre>
   </div>
 </main>
-<div id="updateModal">
-  <div class="box">
-    <h3>发现新版本 <span id="updVer"></span></h3>
-    <p id="updNotes"></p>
-    <p>当前版本：<span id="updCur"></span> → 新版本：<span id="updNew"></span></p>
-    <p><button id="btnDoUpdate">立即更新</button>
-    <button id="btnCloseUpdate" class="ghost">稍后再说</button></p>
-    <p id="updMsg"></p>
-  </div>
-</div>
+
 <script>
 (function(){
   var host = window.location.hostname;
@@ -1256,47 +1275,89 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   setInterval(loadSms, 15000);
   register();
 })();
-// ---- 一键更新（和功夫豬一样：推送到 GitHub，控制台里点一下安装）----
+// ---- 全自动更新（v1.1.3 起）：推送到 GitHub，控制台自己检测到就倒计时
+// 自动安装，不用点“立即更新”，也不用跑 Termius。正在通话时服务器会
+// 拒绝安装（409），页面等 60 秒后自动再试；点“稍后”就 10 分钟后再装。
 (function(){
   var API_BASE = window.location.pathname.indexOf('/gateway/') === 0 ? '/gateway' : '';
-  var shownFor = '';
+  var auto = { version: '', timer: null, left: 0, deferredVer: '', deferredUntil: 0, installing: false };
+  function fmtTime(iso){
+    try { return new Date(iso).toLocaleTimeString('zh-CN', { hour12: false }); } catch (e) { return '—'; }
+  }
+  function setLine(cur, latest, checkedAt){
+    document.getElementById('updateLine').textContent =
+      '上次检查：' + (checkedAt ? fmtTime(checkedAt) : '—') +
+      ' · 当前 v' + (cur || '…') + ' · 最新 v' + (latest || '…');
+  }
   function loadVer(){
     fetch(API_BASE + '/api/version').then(function(r){ return r.json(); }).then(function(j){
       document.getElementById('verBadge').textContent = 'v' + (j.version || '');
+      setLine(j.version, j.version, null);
     }).catch(function(){});
   }
-  function checkUpdate(showPopup){
+  function stopCountdown(){
+    if (auto.timer) { clearInterval(auto.timer); auto.timer = null; }
+  }
+  function hideBanner(){
+    stopCountdown();
+    document.getElementById('autoUpdBanner').style.display = 'none';
+  }
+  function startCountdown(ver){
+    stopCountdown();
+    auto.version = ver;
+    auto.left = 10;
+    document.getElementById('autoUpdBanner').style.display = 'block';
+    var tick = function(){
+      if (auto.left <= 0) { stopCountdown(); doUpdateAuto(); return; }
+      document.getElementById('autoUpdText').textContent =
+        '发现新版本 v' + ver + '，' + auto.left + ' 秒后自动安装…';
+      auto.left--;
+    };
+    tick();
+    auto.timer = setInterval(tick, 1000);
+  }
+  function doUpdateAuto(){
+    if (auto.installing) return;
+    auto.installing = true;
+    document.getElementById('autoUpdText').textContent = '正在下载更新包、校验、备份、安装…别关页面';
+    fetch(API_BASE + '/api/update', { method: 'POST' }).then(function(r){
+      return r.json().then(function(j){ return { status: r.status, j: j }; });
+    }).then(function(x){
+      if (x.j.ok) {
+        document.getElementById('autoUpdText').textContent = '更新已装好，控制台正在重启，10 秒后自动刷新页面…';
+        setTimeout(function(){ location.reload(); }, 12000);
+      } else if (x.status === 409 || x.j.busy) {
+        auto.installing = false;
+        document.getElementById('autoUpdText').textContent = '正在通话，等打完再装，60 秒后自动再试';
+        setTimeout(function(){ checkUpdate(false); }, 60000);
+      } else {
+        auto.installing = false;
+        document.getElementById('autoUpdText').textContent = '更新失败：' + (x.j.msg || '') + '，下次检查会自动再试';
+      }
+    }).catch(function(){
+      document.getElementById('autoUpdText').textContent = '请求失败，控制台可能正在重启，等 10 秒后刷新看看';
+      setTimeout(function(){ location.reload(); }, 10000);
+    });
+  }
+  function checkUpdate(manual){
     fetch(API_BASE + '/api/update/check').then(function(r){ return r.json(); }).then(function(j){
+      if (j.ok) setLine(j.current, j.latest, j.checkedAt || new Date().toISOString());
       if (j.ok && j.available) {
-        document.getElementById('updVer').textContent = 'v' + j.latest;
-        document.getElementById('updCur').textContent = 'v' + j.current;
-        document.getElementById('updNew').textContent = 'v' + j.latest;
-        document.getElementById('updNotes').textContent = j.notes || '';
-        document.getElementById('updMsg').textContent = '';
-        if (showPopup || shownFor !== j.latest) {
-          shownFor = j.latest;
-          document.getElementById('updateModal').style.display = 'block';
-        }
-      } else if (showPopup) {
+        // 刚点了“稍后”：这个版本 10 分钟内不再倒计时，到点自动恢复
+        if (j.latest === auto.deferredVer && Date.now() < auto.deferredUntil) return;
+        if (auto.installing) return;
+        startCountdown(j.latest);
+      } else if (manual) {
         alert(j.ok ? '已经是最新版 v' + j.current : '检查失败：' + (j.error || ''));
       }
-    }).catch(function(){ if (showPopup) alert('检查更新失败，稍后再试'); });
+    }).catch(function(){ if (manual) alert('检查更新失败，稍后再试'); });
   }
   document.getElementById('btnCheckUpdate').onclick = function(){ checkUpdate(true); };
-  document.getElementById('btnCloseUpdate').onclick = function(){
-    document.getElementById('updateModal').style.display = 'none';
-  };
-  document.getElementById('btnDoUpdate').onclick = function(){
-    var m = document.getElementById('updMsg');
-    m.textContent = '正在下载更新包、校验、备份、安装…别关页面';
-    fetch(API_BASE + '/api/update', { method: 'POST' }).then(function(r){ return r.json(); }).then(function(j){
-      if (j.ok) {
-        m.textContent = '更新已装好，控制台正在重启，10 秒后自动刷新页面…';
-        setTimeout(function(){ location.reload(); }, 12000);
-      } else {
-        m.textContent = '更新失败：' + (j.msg || '');
-      }
-    }).catch(function(){ m.textContent = '请求失败，控制台可能正在重启，等 10 秒后刷新看看'; });
+  document.getElementById('btnUpdNow').onclick = function(){ stopCountdown(); doUpdateAuto(); };
+  document.getElementById('btnUpdLater').onclick = function(){
+    auto.deferredVer = auto.version;
+    auto.deferredUntil = Date.now() + 10 * 60 * 1000;
+    hideBanner();
   };
   loadVer();
   checkUpdate(false);
@@ -1541,7 +1602,7 @@ echo "============================================================"
 echo "控制台（网页，三合一）："
 echo "  http://${VPS_IP}:${NGINX_DASH_PORT}/"
 echo "  https://${DOMAIN}/gateway/   （如果 Nginx 那步成功了）"
-echo "控制台版本：${GW_VERSION}（以后有新版，控制台顶上点“检查更新”一键安装）"
+echo "控制台版本：${GW_VERSION}（以后有新版，控制台会自动检测、倒计时自动安装，正在通话就等打完再装）"
 echo "屏幕直连：http://${VPS_IP}:${NGINX_DASH_PORT}/screen/"
 echo ""
 echo "gsm2sip App 里填（GT5 手机上，设置齿轮）："
