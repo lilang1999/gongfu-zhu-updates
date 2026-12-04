@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.7",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.7.zip",
-  "sha256": "d2cc9a0eb85a83c5e3e0f8ba02a1af389499c7dcf66c8bd8fe31b8dcf6069817",
-  "notes": "短信发件人不显示的修法：收件箱 from 存的是 SIP URI <sip:10086@...>，直接拼进 innerHTML 会被浏览器当成 HTML 标签解析掉，所以发件人一栏是空的。本版解析 SIP URI 取号码、所有字段转义后再渲染，每条短信显示发件人号码并带“回复”按钮（点一下把对方号码填进收件人框、光标进内容框）；发送回执 JSON 不再混在列表里，角标只计真短信。拨号、通话、短信收发、IP 识别都没动。"
+  "version": "1.2.8",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.8.zip",
+  "sha256": "3f14905b77073b53e8c16b6b3c39598db7b5b2fb39cc0677e6ab04f0e3d2cb88",
+  "notes": "短信回复全号码支持：发短信的号码校验原来只放 7~15 位，10086（5 位）被拦、弹“号码或内容不对”；且目标号码无条件补 +86，会把 10086 变成 +8610086，网关发不出去。本版放行短号（10086/10010/95588）、106 长号、手机号、国际号（4~20 位），只有 11 位手机号才补 +86，短号和 106 长号原样发；收件人框提示也加上 10086。拨号、通话、短信收发、IP 识别都没动。"
 }
