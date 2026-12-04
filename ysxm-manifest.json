@@ -1,0 +1,1 @@
+{"app":"ysxm","notes":"v1.0.1：加上功夫豬同款推送更新、全自動部署（GitHub manifest 檢查、新版彈窗、一鍵更新、備份＋跳過 data/ 和 menu.json、裝完自動重啟）。第一次裝 v1.0.1 要手動跑一次安裝（v1.0.0 還沒有更新器），之後更新都走後台一鍵更新。","sha256":"8533500c0f8a47a461ae8ea0eacd0de57a68016a92e002ad5b4a1c370e254fa7","version":"1.0.1","zipUrl":"https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/ysxm-v1.0.1.zip"}
