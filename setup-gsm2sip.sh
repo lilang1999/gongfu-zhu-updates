@@ -31,14 +31,17 @@ set -euo pipefail
 
 # ================= 0. 密码与号码（装好后照着填 App，改密码请改这里） =================
 # 注意：改了这里要重跑脚本（会重写 Asterisk 配置并重启），App 里也要跟着改。
-# 密码不在仓库里写死：第一次跑时现场生成，存在 /root/gsm2sip-credentials.txt，
-# 跑完脚本会打印出来，你再填到 App 里。已生成的密码重跑不会变。
+# v1.1.2 起账号密码默认值：网关 lilang888 / 123456，Linphone lilang / 123456。
+# 第一次跑时写进 /root/gsm2sip-credentials.txt，之后重跑不会变（想改密码就
+# 直接改那个文件再重跑脚本，或改控制台更新器的注入——不要只改 App 里）。
+# WEB_PASS（网页电话 101）和 AMI_PASS（控制台后端）仍是第一次跑时随机生成，
+# 存在同一个密码文件里，不要手改（网页电话密码是写进控制台页面的）。
 SIM_NUMBER="+8618808580109"          # gsm2sip 里 Own Number 填这个
 SIM_DIGITS="8618808580109"
 VPS_IP="103.159.207.147"
 DOMAIN="gfz.yukiomi.cn"
-GW_USER="gateway-gw1"                 # gsm2sip 的 SIP 用户名
-IPHONE_USER="100"                     # Linphone 的 SIP 用户名
+GW_USER="lilang888"                   # gsm2sip 的 SIP 用户名（v1.1.2 起，不再是 gateway-gw1）
+IPHONE_USER="lilang"                  # Linphone 的 SIP 用户名（v1.1.2 起，不再是 100）
 WEB_USER="101"                        # 网页电话（JsSIP）的 SIP 用户名
 AMI_USER="dashboard"                  # 控制台后端连 Asterisk 的 AMI 用户
 CRED_FILE="/root/gsm2sip-credentials.txt"
@@ -46,8 +49,8 @@ if [ -f "$CRED_FILE" ]; then
   # shellcheck disable=SC1090
   source "$CRED_FILE"
 else
-  GW_PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
-  IPHONE_PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
+  GW_PASS="123456"
+  IPHONE_PASS="123456"
   WEB_PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
   AMI_PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
   cat > "$CRED_FILE" <<EOF
@@ -61,7 +64,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.1.1"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.1.2"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -134,12 +137,16 @@ backup_file /etc/asterisk/manager.conf
 backup_file /etc/asterisk/rtp.conf
 
 # ---- pjsip.conf：三个端点 ----
-# 说明：网关来电的 From 是 GSM 主叫号码，不是 gateway-gw1。
+# 说明：网关来电的 From 是 GSM 主叫号码，不是网关账号。
 #   Asterisk 会先回 401，网关带上账号密码重发，PJSIP 按认证用户名
-#   认出是 gateway-gw1，所以不用给网关绑固定 IP。
+#   认出是网关账号，所以不用给网关绑固定 IP。
+# 模板在 src/asterisk/pjsip.conf（单一事实来源），sync-setup.py 同步进下面
+# 的 heredoc；占位符 __GW_USER__/__IPHONE_USER__/__GW_PASS__/__IPHONE_PASS__/
+# __WEB_PASS__ 由下面那行 sed 注入。v1.1.1 之前这里写死 gateway-gw1/100，
+# 重跑脚本会把手动改的账号名改回去——v1.1.2 起模板走占位符，不会再回退。
 cat > /etc/asterisk/pjsip.conf <<'PJSIP_EOF'
-; pjsip.conf — 由 setup-gsm2sip.sh 生成
-; 端点：gateway-gw1（GT5 手机）/ 100（iPhone Linphone）/ 101（网页电话）
+; pjsip.conf — 由 setup-gsm2sip.sh 生成（模板：__GW_USER__/__IPHONE_USER__/__GW_PASS__/__IPHONE_PASS__/__WEB_PASS__ 由安装脚本或控制台更新器注入）
+; 端点：__GW_USER__（GT5 手机）/ 100（iPhone Linphone）/ 101（网页电话）
 
 [global]
 type=global
@@ -157,13 +164,13 @@ protocol=ws
 bind=0.0.0.0:8088
 
 ; ---- 网关：GT5 手机（gsm2sip）----
-[gateway-gw1]
+[__GW_USER__]
 type=endpoint
 context=gateway-incoming
 disallow=all
 allow=g722,ulaw,alaw
-auth=gateway-gw1-auth
-aors=gateway-gw1
+auth=__GW_USER__-auth
+aors=__GW_USER__
 transport=transport-udp
 direct_media=no
 dtmf_mode=rfc4733
@@ -172,26 +179,26 @@ force_rport=yes
 rewrite_contact=yes
 message_context=sms-incoming
 
-[gateway-gw1-auth]
+[__GW_USER__-auth]
 type=auth
 auth_type=userpass
-username=gateway-gw1
+username=__GW_USER__
 password=__GW_PASS__
 
-[gateway-gw1]
+[__GW_USER__]
 type=aor
 max_contacts=1
 remove_existing=yes
 qualify_frequency=30
 
-; ---- iPhone：Linphone（分机 100）----
-[100]
+; ---- iPhone：Linphone（分机 __IPHONE_USER__）----
+[__IPHONE_USER__]
 type=endpoint
 context=internal
 disallow=all
 allow=g722,ulaw,alaw
-auth=100-auth
-aors=100
+auth=__IPHONE_USER__-auth
+aors=__IPHONE_USER__
 direct_media=no
 dtmf_mode=rfc4733
 rtp_symmetric=yes
@@ -199,13 +206,13 @@ force_rport=yes
 rewrite_contact=yes
 message_context=sms-out
 
-[100-auth]
+[__IPHONE_USER__-auth]
 type=auth
 auth_type=userpass
-username=100
+username=__IPHONE_USER__
 password=__IPHONE_PASS__
 
-[100]
+[__IPHONE_USER__]
 type=aor
 max_contacts=2
 remove_existing=yes
@@ -260,7 +267,7 @@ PJSIP_TLS_EOF
 else
   echo "没找到 ${CERT_FILE}，先不配 WSS（网页电话用 WS，见 README）"
 fi
-sed -i "s/__GW_PASS__/${GW_PASS}/g; s/__IPHONE_PASS__/${IPHONE_PASS}/g; s/__WEB_PASS__/${WEB_PASS}/g" /etc/asterisk/pjsip.conf
+sed -i "s/__GW_USER__/${GW_USER}/g; s/__IPHONE_USER__/${IPHONE_USER}/g; s/__GW_PASS__/${GW_PASS}/g; s/__IPHONE_PASS__/${IPHONE_PASS}/g; s/__WEB_PASS__/${WEB_PASS}/g" /etc/asterisk/pjsip.conf
 
 # ---- extensions.conf：拨号 + 短信 ----
 cat > /etc/asterisk/extensions.conf <<'EXT_EOF'
@@ -271,9 +278,9 @@ writeprotect=no
 
 [gateway-incoming]
 ; 手机来电：Request-URI 是 SIM 号码，From 是 GSM 主叫。
-; 同时振 iPhone（100）和网页电话（101）。
+; 同时振 iPhone（__IPHONE_USER__）和网页电话（101）。
 exten => _+86X.,1,NoOp(Inbound GSM call for ${EXTEN} from ${CALLERID(num)})
- same => n,Dial(PJSIP/100&PJSIP/101,60,tT)
+ same => n,Dial(PJSIP/__IPHONE_USER__&PJSIP/101,60,tT)
  same => n,Hangup()
 
 [internal]
@@ -281,15 +288,15 @@ exten => _+86X.,1,NoOp(Inbound GSM call for ${EXTEN} from ${CALLERID(num)})
 ; X-GSM-Forward 告诉网关要拨哪个号。
 exten => _+86X.,1,NoOp(Outbound via GSM gateway to ${EXTEN})
  same => n,Set(PJSIP_HEADER(add,X-GSM-Forward)=${EXTEN})
- same => n,Dial(PJSIP/gateway-gw1/${EXTEN},60,tT)
+ same => n,Dial(PJSIP/__GW_USER__/${EXTEN},60,tT)
  same => n,Hangup()
 ; 0 开头的国内号也行，自动补 +86
 exten => _0X.,1,NoOp(Outbound via GSM gateway to ${EXTEN})
  same => n,Set(PJSIP_HEADER(add,X-GSM-Forward)=+86${EXTEN:1})
- same => n,Dial(PJSIP/gateway-gw1/+86${EXTEN:1},60,tT)
+ same => n,Dial(PJSIP/__GW_USER__/+86${EXTEN:1},60,tT)
  same => n,Hangup()
 ; 内部分机互打
-exten => 100,1,Dial(PJSIP/100,30,tT)
+exten => __IPHONE_USER__,1,Dial(PJSIP/__IPHONE_USER__,30,tT)
  same => n,Hangup()
 exten => 101,1,Dial(PJSIP/101,30,tT)
  same => n,Hangup()
@@ -303,16 +310,19 @@ exten => *43,1,Answer()
 ; 存一份到文件（控制台读），再转发给 iPhone 和网页电话。
 exten => _+86X.,1,NoOp(Incoming SMS for ${EXTEN} from ${MESSAGE(from)})
  same => n,System(/usr/bin/python3 /usr/local/bin/sms-store.py "${EXTEN}" "${MESSAGE(from)}" "${MESSAGE(body)}")
- same => n,MessageSend(PJSIP/100,${MESSAGE(from)},${MESSAGE(body)})
+ same => n,MessageSend(PJSIP/__IPHONE_USER__,${MESSAGE(from)},${MESSAGE(body)})
  same => n,MessageSend(PJSIP/101,${MESSAGE(from)},${MESSAGE(body)})
  same => n,Hangup()
 
 [sms-out]
 ; iPhone / 网页电话 -> 网关：MESSAGE 的 Request-URI 就是收件人号码。
 exten => _+86X.,1,NoOp(Outgoing SMS to ${EXTEN} from ${MESSAGE(from)})
- same => n,MessageSend(PJSIP/gateway-gw1/${EXTEN},${MESSAGE(from)},${MESSAGE(body)})
+ same => n,MessageSend(PJSIP/__GW_USER__/${EXTEN},${MESSAGE(from)},${MESSAGE(body)})
  same => n,Hangup()
 EXT_EOF
+# extensions.conf 模板里的账号占位符也在这里注入（拨号规则里的网关和 iPhone
+# 账号必须和 pjsip.conf 一致，否则来电振铃和短信转发找不到分机）。
+sed -i "s/__GW_USER__/${GW_USER}/g; s/__IPHONE_USER__/${IPHONE_USER}/g" /etc/asterisk/extensions.conf
 
 # ---- http.conf：给网页电话的 WebSocket 用 ----
 cat > /etc/asterisk/http.conf <<'HTTP_EOF'
@@ -441,7 +451,7 @@ const AMI_PORT = 5038;
 const AMI_USER = 'dashboard';
 const AMI_PASS = '__AMI_PASS__';
 const SMS_FILE = '/var/lib/asterisk/sms/inbox.json';
-const GW_ENDPOINT = 'gateway-gw1';
+const GW_ENDPOINT = 'lilang888';   // v1.1.2 起网关账号是 lilang888（短信经网关发出去就走这个端点）
 
 // ---- 版本与更新（和功夫豬的更新流程一致）----
 const VERSION_FILE = path.join(__dirname, 'version.json');
@@ -652,6 +662,169 @@ function readCredentials() {
     return out;
   } catch (e) { return {}; }
 }
+
+// ---- Asterisk 账号迁移（v1.1.2）----
+// 根因：v1.1.1 之前安装脚本把 gateway-gw1 / 100 写死在 pjsip.conf 模板里，
+// 每次重跑脚本都会把手动改的 lilang888 / lilang 改回去。v1.1.2 起安装脚本
+// 和更新包都以 lilang888 / lilang 为目标账号（密码 123456）。
+// 两条路互相备份：
+//   1) 启动迁移 migrateAsteriskAccounts()：控制台每次启动都检查一次，
+//      发现还是旧账号就地改名 + 改密码 + reload Asterisk。v1.1.1 的旧版
+//      更新器装完 v1.1.2 只会复制控制台文件、重启控制台——改名就是靠
+//      这次启动迁移完成的，不用再跑 Termius。
+//   2) 更新器内应用 applyAsteriskFromZip()：新版更新器（v1.1.2 起）在
+//      POST /api/update 里如果包里带 asterisk/ 模板，就直接用模板重写
+//      配置并重启 Asterisk，供以后再次改账号时用。
+// 两条路都保证：aors 和 endpoint 同名（之前手动改名漏了 aors=100 导致
+// 注册失败）、密码和 /root/gsm2sip-credentials.txt 一致、改完 reload，
+// reload 不生效就 systemctl restart asterisk 再验。任何一步失败都不让
+// 控制台挂掉，只记日志。
+const AST_DIR = '/etc/asterisk';
+const AST_CERT_FILE = '/etc/letsencrypt/live/gfz.yukiomi.cn/fullchain.pem';
+const AST_KEY_FILE = '/etc/letsencrypt/live/gfz.yukiomi.cn/privkey.pem';
+const FALLBACK_GW_USER = 'lilang888';
+const FALLBACK_IPHONE_USER = 'lilang';
+
+function targetUsers() {
+  // 目标账号以新版安装脚本里的变量为准（更新器会先把新版脚本同步到
+  // /usr/local/bin/setup-gsm2sip.sh），读不到就用 v1.1.2 的默认值。
+  try {
+    const s = fs.readFileSync('/usr/local/bin/setup-gsm2sip.sh', 'utf8');
+    const gw = s.match(/^GW_USER="([^"]+)"/m);
+    const ip = s.match(/^IPHONE_USER="([^"]+)"/m);
+    return { gw: gw ? gw[1] : FALLBACK_GW_USER, iphone: ip ? ip[1] : FALLBACK_IPHONE_USER };
+  } catch (e) { return { gw: FALLBACK_GW_USER, iphone: FALLBACK_IPHONE_USER }; }
+}
+
+function escRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+function setAuthPassword(txt, authName, pass) {
+  // 按行处理：只改 [authName-auth] 小节里的 password= 行，别处不动。
+  const lines = txt.split('\n');
+  let inSec = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*\[.*\]\s*$/.test(line)) inSec = line.trim() === '[' + authName + '-auth]';
+    else if (inSec && /^\s*password\s*=/.test(line)) lines[i] = 'password=' + pass;
+  }
+  return lines.join('\n');
+}
+
+async function reloadAsterisk() {
+  // 先 reload，验端点；不行就重启整个 Asterisk 再验。
+  const users = targetUsers();
+  const verify = async () => {
+    const r = await run('asterisk -rx "pjsip show endpoints" 2>&1');
+    const okGw = new RegExp('^Endpoint:\\s+' + escRe(users.gw) + '\\s*$', 'm').test(r.out);
+    const okIp = new RegExp('^Endpoint:\\s+' + escRe(users.iphone) + '\\s*$', 'm').test(r.out);
+    return okGw && okIp;
+  };
+  await run('asterisk -rx "pjsip reload" 2>&1');
+  await run('asterisk -rx "dialplan reload" 2>&1');
+  if (await verify()) return { ok: true, method: 'reload' };
+  console.log('Asterisk reload 后端点不对，改重启 Asterisk');
+  await run('systemctl restart asterisk 2>&1');
+  await new Promise((r) => setTimeout(r, 3000));
+  if (await verify()) return { ok: true, method: 'restart' };
+  return { ok: false, method: 'restart', msg: '重启后仍看不到 ' + users.gw + ' / ' + users.iphone + ' 端点' };
+}
+
+async function migrateAsteriskAccounts(opts) {
+  const dir = (opts && opts.dir) || AST_DIR;
+  const creds = (opts && opts.creds) || readCredentials();
+  const users = (opts && opts.users) || targetUsers();
+  const pjPath = path.join(dir, 'pjsip.conf');
+  const exPath = path.join(dir, 'extensions.conf');
+  if (!fs.existsSync(pjPath)) return { ok: false, changed: false, msg: '没有 ' + pjPath + '，跳过迁移' };
+  if (!creds.GW_PASS || !creds.IPHONE_PASS || !creds.WEB_PASS) {
+    return { ok: false, changed: false, msg: '密码文件里缺 GW/IPHONE/WEB 密码，跳过迁移' };
+  }
+  let pj = fs.readFileSync(pjPath, 'utf8');
+  let ex = fs.existsSync(exPath) ? fs.readFileSync(exPath, 'utf8') : '';
+  let changed = false;
+  const rename = (txt) => {
+    let t = txt;
+    // 网关：gateway-gw1 -> 目标名（endpoint、auth、aors 全是这个名字，一次全换）
+    if (t.includes('gateway-gw1')) { t = t.split('gateway-gw1').join(users.gw); changed = true; }
+    // iPhone：100 -> 目标名。只换这几种写法，不动 101 / 10000 这些数字。
+    const before = t;
+    t = t.replace(/100-auth/g, users.iphone + '-auth');
+    t = t.replace(/\[100\]/g, '[' + users.iphone + ']');
+    t = t.replace(/^aors=100$/m, 'aors=' + users.iphone);
+    t = t.replace(/^username=100$/m, 'username=' + users.iphone);
+    t = t.replace(/PJSIP\/100(?![0-9])/g, 'PJSIP/' + users.iphone);
+    t = t.replace(/^exten => 100,/m, 'exten => ' + users.iphone + ',');
+    if (t !== before) changed = true;
+    return t;
+  };
+  pj = rename(pj);
+  ex = rename(ex);
+  // 密码以密码文件为准（三个 auth 小节都对一遍）
+  const pwBefore = pj;
+  pj = setAuthPassword(pj, users.gw, creds.GW_PASS);
+  pj = setAuthPassword(pj, users.iphone, creds.IPHONE_PASS);
+  pj = setAuthPassword(pj, '101', creds.WEB_PASS);
+  if (pj !== pwBefore) changed = true;
+  if (!changed) return { ok: true, changed: false, msg: '账号已经是 ' + users.gw + ' / ' + users.iphone + '，不用改' };
+  // 备份再写
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const bakDir = path.join(BACKUP_ROOT, 'asterisk-backup-' + ts);
+  fs.mkdirSync(bakDir, { recursive: true });
+  fs.copyFileSync(pjPath, path.join(bakDir, 'pjsip.conf'));
+  if (fs.existsSync(exPath)) fs.copyFileSync(exPath, path.join(bakDir, 'extensions.conf'));
+  fs.writeFileSync(pjPath, pj);
+  if (fs.existsSync(exPath)) fs.writeFileSync(exPath, ex);
+  const rel = await reloadAsterisk();
+  console.log('Asterisk 账号迁移：已改成 ' + users.gw + ' / ' + users.iphone + '，生效方式=' + rel.method + '，ok=' + rel.ok);
+  return { ok: rel.ok, changed: true, msg: '已改成 ' + users.gw + ' / ' + users.iphone + '（' + rel.method + '）', reload: rel };
+}
+
+function injectAsteriskTemplate(txt, users, creds) {
+  let t = txt;
+  t = t.split('__GW_USER__').join(users.gw);
+  t = t.split('__IPHONE_USER__').join(users.iphone);
+  t = t.split('__GW_PASS__').join(creds.GW_PASS || '');
+  t = t.split('__IPHONE_PASS__').join(creds.IPHONE_PASS || '');
+  t = t.split('__WEB_PASS__').join(creds.WEB_PASS || '');
+  return t;
+}
+
+async function applyAsteriskFromZip(tmpDir, creds) {
+  // 新版更新器用：包里带 asterisk/ 模板就重写配置并重启生效。
+  const astDir = path.join(tmpDir, 'asterisk');
+  const pjTpl = path.join(astDir, 'pjsip.conf');
+  const exTpl = path.join(astDir, 'extensions.conf');
+  if (!fs.existsSync(pjTpl) || !fs.existsSync(exTpl)) {
+    return { ok: true, changed: false, msg: '包里没带 Asterisk 模板，跳过' };
+  }
+  if (!creds.GW_PASS || !creds.IPHONE_PASS || !creds.WEB_PASS) {
+    throw new Error('密码文件缺 GW/IPHONE/WEB 密码，Asterisk 配置无法注入');
+  }
+  let users = { gw: FALLBACK_GW_USER, iphone: FALLBACK_IPHONE_USER };
+  try {
+    const uj = JSON.parse(fs.readFileSync(path.join(astDir, 'users.json'), 'utf8'));
+    if (uj.gw && uj.iphone) users = { gw: uj.gw, iphone: uj.iphone };
+  } catch (e) {}
+  let pj = injectAsteriskTemplate(fs.readFileSync(pjTpl, 'utf8'), users, creds);
+  const ex = injectAsteriskTemplate(fs.readFileSync(exTpl, 'utf8'), users, creds);
+  if (/__GW_USER__|__IPHONE_USER__|__GW_PASS__|__IPHONE_PASS__|__WEB_PASS__/.test(pj + ex)) {
+    throw new Error('Asterisk 模板里还有没注入的占位符');
+  }
+  // 证书在就补 WSS（https 网页电话要用），模板里没有这一段。
+  if (!pj.includes('[transport-wss]') && fs.existsSync(AST_CERT_FILE) && fs.existsSync(AST_KEY_FILE)) {
+    pj += '\n[transport-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0:8089\ncert_file=' + AST_CERT_FILE + '\npriv_key_file=' + AST_KEY_FILE + '\n';
+  }
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const bakDir = path.join(BACKUP_ROOT, 'asterisk-backup-' + ts);
+  fs.mkdirSync(bakDir, { recursive: true });
+  if (fs.existsSync(path.join(AST_DIR, 'pjsip.conf'))) fs.copyFileSync(path.join(AST_DIR, 'pjsip.conf'), path.join(bakDir, 'pjsip.conf'));
+  if (fs.existsSync(path.join(AST_DIR, 'extensions.conf'))) fs.copyFileSync(path.join(AST_DIR, 'extensions.conf'), path.join(bakDir, 'extensions.conf'));
+  fs.writeFileSync(path.join(AST_DIR, 'pjsip.conf'), pj);
+  fs.writeFileSync(path.join(AST_DIR, 'extensions.conf'), ex);
+  const rel = await reloadAsterisk();
+  console.log('Asterisk 配置已用模板重写（' + users.gw + ' / ' + users.iphone + '），生效方式=' + rel.method + '，ok=' + rel.ok);
+  return { ok: rel.ok, changed: true, msg: 'Asterisk 配置已更新（' + users.gw + ' / ' + users.iphone + '，' + rel.method + '）', reload: rel };
+}
 async function doUpdate(res) {
   if (updateState.updating) { sendJson(res, 409, { ok: false, msg: '正在更新，别重复点' }); return; }
   updateState.updating = true;
@@ -735,11 +908,23 @@ async function doUpdate(res) {
     if (!/SIP_PASS = '[^']*';/.test(idx)) throw new Error('新版 index.html 里找不到 SIP_PASS 赋值行');
     idx = idx.replace(/SIP_PASS = '[^']*';/, "SIP_PASS = '" + creds.WEB_PASS + "';");
     fs.writeFileSync(path.join(DASH_DIR, 'public', 'index.html'), idx);
+    // v1.1.2 起：包里带 asterisk/ 模板就重写 Asterisk 配置并重启生效。
+    // 注意：旧版更新器（v1.1.1）没有这段代码，所以这次 v1.1.1→v1.1.2 的
+    // 改名不靠这里，靠控制台重启后的启动迁移；以后再改账号时这段才生效。
+    // 这里失败不阻塞控制台更新（启动迁移还会再试一次），只记日志。
+    let astMsg = '';
+    try {
+      const ast = await applyAsteriskFromZip(tmpDir, creds);
+      if (ast.changed) astMsg = '；' + ast.msg;
+      if (ast.changed && !ast.ok) console.log('注意：Asterisk 配置已写但验证没通过：' + ((ast.reload && ast.reload.msg) || ''));
+    } catch (e) {
+      console.log('Asterisk 配置应用失败（控制台已更新，启动迁移会再试）：' + e.message);
+    }
     // 清理临时文件
     fs.unlink(zipPath, () => {});
     await run('rm -rf "' + tmpDir + '"');
     updateState.updating = false;
-    send(200, { ok: true, version: m.version, msg: '更新已装好，控制台正在重启，10 秒后刷新页面' });
+    send(200, { ok: true, version: m.version, msg: '更新已装好，控制台正在重启，10 秒后刷新页面' + astMsg });
     setTimeout(() => process.exit(0), 600);   // systemd 会自动重启控制台
   } catch (e) {
     updateState.updating = false;
@@ -828,9 +1013,20 @@ const server = http.createServer(async (req, res) => {
   }
   res.writeHead(404); res.end('not found');
 });
-server.listen(PORT, HOST, () => {
-  console.log('gsm2sip 控制台已启动：http://' + HOST + ':' + PORT + '/（版本 ' + currentVersion() + '）');
-});
+// v1.1.2 启动迁移：旧版更新器装完新版只会重启控制台，Asterisk 账号的
+// 改名（gateway-gw1/100 -> lilang888/lilang）在这里完成，不用再跑 Termius。
+// 失败不阻塞启动，只记日志（下次启动还会再试）。
+if (require.main === module) {
+  migrateAsteriskAccounts()
+    .then((r) => console.log('启动 Asterisk 账号检查：' + r.msg))
+    .catch((e) => console.log('启动 Asterisk 账号检查失败：' + e.message));
+  server.listen(PORT, HOST, () => {
+    console.log('gsm2sip 控制台已启动：http://' + HOST + ':' + PORT + '/（版本 ' + currentVersion() + '）');
+  });
+}
+
+// 供本地测试用：直接 node 运行时不影响，require 时可调用内部函数。
+module.exports = { migrateAsteriskAccounts, applyAsteriskFromZip, reloadAsterisk, targetUsers, readCredentials };
 JS_EOF
 # 注入密码与版本：只改赋值行（正则锚定，count=1），不用全局 sed——
 # 全局 sed 会把更新器里的注入代码本身也替换掉，导致下次更新注不进密码。

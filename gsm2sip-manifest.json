@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.1",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.1.zip",
-  "sha256": "1e00903fe8585812c351c49513045d3b0fa46e047f8b6cc35dd28c1e153348ec",
-  "notes": "修网页电话 JsSIP 加载失败：之前页面从 unpkg CDN 引用 JsSIP，那个地址本身就是 404，手机上也经常连不上；现在 JsSIP（v3.10.1）打包在控制台本地，不再依赖任何外部 CDN，刷新就能打电话。从 v1.1.0 一键更新过来也会自动补齐，不用手动跑脚本。"
+  "version": "1.1.2",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.2.zip",
+  "sha256": "202d62428a8853e4080d85a2d89f1cb6dfdc22ec4f2bb7967e30d7572e7bc3ad",
+  "notes": "账号改成网关 lilang888 / 123456、Linphone lilang / 123456，一键更新自动生效，不用再跑命令：更新完控制台重启时自动把 Asterisk 账号改过去并 reload（不行就重启 Asterisk 再验），以后重装脚本也不会再改回 gateway-gw1 / 100。"
 }
