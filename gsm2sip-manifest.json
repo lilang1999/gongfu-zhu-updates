@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.9",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.9.zip",
-  "sha256": "a564781912fba26e57c5b82ba8c58b6f2752fc1130638c9a7e3fa9ad38ff07a2",
-  "notes": "来电接不到的修法：网关发来的来电 INVITE 的 Request-URI 不一定是 +86 开头（裸号 18808580109、0086 号、座机、10086 短号、国际号都可能来），[gateway-incoming] 原来只有 _+86X.，这些号码找不到分机，Asterisk 回 404，来电直接忙音。本版补 _X.（任何数字开头）和 _+X.（任何 + 开头，不止 +86），三条的 Dial 目标一样（同时振 Linphone + 网页电话）；另加启动自愈，线上 extensions.conf 里缺兜底分机时只在 [gateway-incoming] 段内补上，短信段一个字不动，dialplan reload 就生效。外呼、短信、IP 识别都没动。"
+  "version": "1.2.10",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.10.zip",
+  "sha256": "4e359f9d0405fcd37a65a88efa48e612d83abd525990d270c378c759a2428d41",
+  "notes": "双卡功能（GT5 插两张卡）：去电点左上角线路切换卡 1/卡 2（默认卡 1），服务器按所选卡把 CALLERID(num) 设成那张卡的号码再 Dial 网关——网关按 caller ID 选卡，对不上就 503，所以没这一步双卡去电打不出去；通话中和通话记录都显示用的哪张卡。来电按被叫号（INVITE 的 Request-URI 就是被叫卡自己的号码）打 X-Called-SIM 头，页面显示是哪张卡接到的，对不上就不显示。发短信加选卡下拉，服务器按所选卡写 X-SMS-Sim-Slot；回复默认用原卡；收到的短信列表每条标出是哪张卡收的（X-SMS-Sim-Slot 头存下来，老记录按收件号推断）。卡 2 号码是假设：18808580108 是用户的 SIMPlus 号，还没正面确认在卡槽 2，改卡号只改 server.js 顶部的 SIM_CARDS 和拨号规则里同两处。来电/去电界面布局、短信列表样式都没动。"
 }
