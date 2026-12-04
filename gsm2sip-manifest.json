@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.3",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.3.zip",
-  "sha256": "1014a36da3dd53112bc321b99fcffa41cb1ac99421b6e9fe84f2840b3adfd098",
-  "notes": "全自动更新，不用点、不用跑命令：控制台检测到新版就 10 秒倒计时自动安装（点“稍后”就 10 分钟后再装）；正在通话时等打完再装。检测改成 jsDelivr 和 raw GitHub 两个源并行、取更新的那个，再也不怕 jsDelivr 缓存卡在旧版说“已经是最新”。"
+  "version": "1.1.4",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.4.zip",
+  "sha256": "cfc35f840c9ee2047b4e423b7f8e0b756080e151436230065ada4de9941da62c",
+  "notes": "修网页电话 101 在 HTTPS 下注册失败：Asterisk 一直没有 WSS 传输（8089），HTTPS 页面连不上。现在模板里自带 WSS（用功夫豬的证书），控制台启动和更新时都会自动补上并重启生效；没证书就自动跳过只用 WS。网页电话按页面协议自动选 WS/WSS，地址打到浏览器控制台日志方便排错。更新还是全自动：检测到新版 10 秒倒计时自动安装，通话中就等打完再装。"
 }

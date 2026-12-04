@@ -64,7 +64,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.1.3"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.1.4"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -163,6 +163,16 @@ type=transport
 protocol=ws
 bind=0.0.0.0:8088
 
+; v1.1.4：网页电话走 HTTPS 时要用 WSS（8089）。证书是功夫豬的
+; Let's Encrypt 证书。没证书的服务器上这一段会被安装脚本 / 控制台
+; 迁移自动删掉（只用 WS），不会让 Asterisk 报错。
+[transport-wss]
+type=transport
+protocol=wss
+bind=0.0.0.0:8089
+cert_file=/etc/letsencrypt/live/gfz.yukiomi.cn/fullchain.pem
+priv_key_file=/etc/letsencrypt/live/gfz.yukiomi.cn/privkey.pem
+
 ; ---- 网关：GT5 手机（gsm2sip）----
 [__GW_USER__]
 type=endpoint
@@ -250,22 +260,30 @@ remove_existing=yes
 qualify_frequency=30
 PJSIP_EOF
 
-# 有 Let's Encrypt 证书（功夫豬的）才加 WSS，否则网页电话用 WS
+# v1.1.4：WSS 在模板里（src/asterisk/pjsip.conf）。有 Let's Encrypt 证书
+# 才留着，没证书就删掉这一段，否则 Asterisk 加载不到证书会报错，
+# 网页电话用 WS。
 CERT_FILE="/etc/letsencrypt/live/${DOMAIN}/fullchain.pem"
 KEY_FILE="/etc/letsencrypt/live/${DOMAIN}/privkey.pem"
 if [ -f "$CERT_FILE" ] && [ -f "$KEY_FILE" ]; then
-  cat >> /etc/asterisk/pjsip.conf <<PJSIP_TLS_EOF
-
-[transport-wss]
-type=transport
-protocol=wss
-bind=0.0.0.0:8089
-cert_file=${CERT_FILE}
-priv_key_file=${KEY_FILE}
-PJSIP_TLS_EOF
-  echo "已加 WSS（8089），用功夫豬的证书"
+  echo "证书在，留着 WSS（8089），用功夫豬的证书"
 else
-  echo "没找到 ${CERT_FILE}，先不配 WSS（网页电话用 WS，见 README）"
+  python3 - /etc/asterisk/pjsip.conf <<'PY_WSS_EOF'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding='utf-8').read().split('\n')
+out, skip = [], False
+for line in lines:
+    if line.strip() == '[transport-wss]':
+        skip = True
+        continue
+    if skip and line.strip().startswith('['):
+        skip = False
+    if not skip:
+        out.append(line)
+open(p, 'w', encoding='utf-8').write('\n'.join(out))
+print('没找到证书，已删掉 WSS，网页电话用 WS')
+PY_WSS_EOF
 fi
 sed -i "s/__GW_USER__/${GW_USER}/g; s/__IPHONE_USER__/${IPHONE_USER}/g; s/__GW_PASS__/${GW_PASS}/g; s/__IPHONE_PASS__/${IPHONE_PASS}/g; s/__WEB_PASS__/${WEB_PASS}/g" /etc/asterisk/pjsip.conf
 
@@ -693,6 +711,8 @@ function readCredentials() {
 // 注册失败）、密码和 /root/gsm2sip-credentials.txt 一致、改完 reload，
 // reload 不生效就 systemctl restart asterisk 再验。任何一步失败都不让
 // 控制台挂掉，只记日志。
+// v1.1.4：两条路都会顺带补 [transport-wss]（证书在才补，没证书跳过）：
+//   旧模板写的 pjsip.conf 里没有 WSS，HTTPS 的网页电话（分机 101）注册不上。
 const AST_DIR = '/etc/asterisk';
 const AST_CERT_FILE = '/etc/letsencrypt/live/gfz.yukiomi.cn/fullchain.pem';
 const AST_KEY_FILE = '/etc/letsencrypt/live/gfz.yukiomi.cn/privkey.pem';
@@ -722,6 +742,31 @@ function setAuthPassword(txt, authName, pass) {
     else if (inSec && /^\s*password\s*=/.test(line)) lines[i] = 'password=' + pass;
   }
   return lines.join('\n');
+}
+
+function wssSectionText() {
+  return '\n[transport-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0:8089\ncert_file=' + AST_CERT_FILE + '\npriv_key_file=' + AST_KEY_FILE + '\n';
+}
+// v1.1.4：补 WSS。pjsip.conf 里没有 [transport-wss] 且证书在，就在文件
+// 末尾补一段。返回 { text, added, skipped }：added=true 表示补上了；
+// skipped=true 表示没证书、跳过（不写 WSS，WS 不受影响）。
+function ensureWssSection(txt) {
+  if (txt.includes('[transport-wss]')) return { text: txt, added: false, skipped: false };
+  if (!fs.existsSync(AST_CERT_FILE) || !fs.existsSync(AST_KEY_FILE)) return { text: txt, added: false, skipped: true };
+  return { text: txt.replace(/\s*$/, '') + wssSectionText(), added: true, skipped: false };
+}
+// 没证书时把 [transport-wss] 一段删掉（从段头删到下一个段头或文件尾）。
+function stripWssSection(txt) {
+  if (!txt.includes('[transport-wss]')) return txt;
+  const lines = txt.split('\n');
+  const out = [];
+  let skip = false;
+  for (const line of lines) {
+    if (line.trim() === '[transport-wss]') { skip = true; continue; }
+    if (skip && /^\s*\[.*\]\s*$/.test(line)) skip = false;
+    if (!skip) out.push(line);
+  }
+  return out.join('\n');
 }
 
 async function reloadAsterisk() {
@@ -779,6 +824,12 @@ async function migrateAsteriskAccounts(opts) {
   pj = setAuthPassword(pj, users.iphone, creds.IPHONE_PASS);
   pj = setAuthPassword(pj, '101', creds.WEB_PASS);
   if (pj !== pwBefore) changed = true;
+  // v1.1.4：网页电话 HTTPS 要用 WSS（8089）。旧模板写的 pjsip.conf 里
+  // 没有 [transport-wss]，HTTPS 的网页电话就注册不上。证书在就补上
+  // 这一段，没证书就跳过只用 WS（不写 WSS，Asterisk 不会报错）。
+  const wss = ensureWssSection(pj);
+  if (wss.added) { pj = wss.text; changed = true; }
+  else if (wss.skipped) console.log('启动检查：没找到证书 ' + AST_CERT_FILE + '，先不配 WSS（网页电话用 WS）');
   if (!changed) return { ok: true, changed: false, msg: '账号已经是 ' + users.gw + ' / ' + users.iphone + '，不用改' };
   // 备份再写
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
@@ -790,6 +841,12 @@ async function migrateAsteriskAccounts(opts) {
   if (fs.existsSync(exPath)) fs.writeFileSync(exPath, ex);
   const rel = await reloadAsterisk();
   console.log('Asterisk 账号迁移：已改成 ' + users.gw + ' / ' + users.iphone + '，生效方式=' + rel.method + '，ok=' + rel.ok);
+  // v1.1.4：验一下 WSS 有没有起来（只记日志，不阻塞）。
+  try {
+    const tr = await run('asterisk -rx "pjsip show transports" 2>&1');
+    const hasWss = /transport-wss/.test(tr.out);
+    console.log('Asterisk 传输检查：transport-wss ' + (hasWss ? '已起来（8089）' : '没起来——HTTPS 网页电话仍会注册失败，见 README 第九节'));
+  } catch (e) {}
   return { ok: rel.ok, changed: true, msg: '已改成 ' + users.gw + ' / ' + users.iphone + '（' + rel.method + '）', reload: rel };
 }
 
@@ -824,9 +881,17 @@ async function applyAsteriskFromZip(tmpDir, creds) {
   if (/__GW_USER__|__IPHONE_USER__|__GW_PASS__|__IPHONE_PASS__|__WEB_PASS__/.test(pj + ex)) {
     throw new Error('Asterisk 模板里还有没注入的占位符');
   }
-  // 证书在就补 WSS（https 网页电话要用），模板里没有这一段。
-  if (!pj.includes('[transport-wss]') && fs.existsSync(AST_CERT_FILE) && fs.existsSync(AST_KEY_FILE)) {
-    pj += '\n[transport-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0:8089\ncert_file=' + AST_CERT_FILE + '\npriv_key_file=' + AST_KEY_FILE + '\n';
+  // v1.1.4：WSS 在模板里。证书在就留着（HTTPS 网页电话要用），没证书
+  // 就删掉这一段再写，否则 Asterisk 加载不到证书会报错；模板里万一
+  // 没有这一段、证书又在，就补上。
+  if (!fs.existsSync(AST_CERT_FILE) || !fs.existsSync(AST_KEY_FILE)) {
+    if (pj.includes('[transport-wss]')) {
+      pj = stripWssSection(pj);
+      console.log('Asterisk 配置：没找到证书，WSS 一段已去掉（网页电话用 WS）');
+    }
+  } else {
+    const wss = ensureWssSection(pj);
+    if (wss.added) { pj = wss.text; console.log('Asterisk 配置：已补 [transport-wss]（8089）'); }
   }
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
   const bakDir = path.join(BACKUP_ROOT, 'asterisk-backup-' + ts);
@@ -1051,7 +1116,7 @@ if (require.main === module) {
 }
 
 // 供本地测试用：直接 node 运行时不影响，require 时可调用内部函数。
-module.exports = { migrateAsteriskAccounts, applyAsteriskFromZip, reloadAsterisk, targetUsers, readCredentials };
+module.exports = { migrateAsteriskAccounts, applyAsteriskFromZip, reloadAsterisk, targetUsers, readCredentials, ensureWssSection, stripWssSection };
 JS_EOF
 # 注入密码与版本：只改赋值行（正则锚定，count=1），不用全局 sed——
 # 全局 sed 会把更新器里的注入代码本身也替换掉，导致下次更新注不进密码。
@@ -1168,6 +1233,9 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   var isHttps = window.location.protocol === 'https:';
   // 网页电话用 WSS（有证书）或 WS；走 /gateway/ 时经 Nginx 的 /gateway/ws，否则直连 8088/8089
   var wsUrl = API_BASE ? (isHttps ? 'wss://' + host + '/gateway/ws' : 'ws://' + host + '/gateway/ws') : (isHttps ? 'wss://' + host + ':8089/ws' : 'ws://' + host + ':8088/ws');
+  // v1.1.4：按页面协议选 WS/WSS——HTTP 只用 ws://8088，HTTPS 只用 wss://8089
+  // （或经 Nginx 的 /gateway/ws），绝不混用；地址打到控制台日志方便排错。
+  console.log('网页电话 WS 地址：' + wsUrl + '（' + (isHttps ? 'HTTPS→WSS' : 'HTTP→WS') + '）');
   var SIP_USER = '101', SIP_PASS = '__WEB_PASS__';
   var ua = null, session = null;
   var statusEl = document.getElementById('callStatus');
