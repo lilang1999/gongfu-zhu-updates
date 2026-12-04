@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.2.2",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.2.zip",
-  "sha256": "abb596cadb40f7614d95dde6fc0d3a1fca7fe78093f4194f4a62a6fb6fd8e285",
-  "notes": "诊断专用版：短信收不到卡在 SIP 401 上——网关 App 日志证明它每次转发 Asterisk 都回 401（not accepted (401) — queued），6–7 条短信在 App 里排队、每 30 秒重试一次，但 REGISTER 是好的（密码 123456 没错），401 只发生在 MESSAGE 上。到底是 App 没真带摘要认证重试，还是 Asterisk 拒了 MESSAGE 的摘要，必须看真包：新增 GET /api/sip-trace（开 pjsip logger 等 40 秒再关，从 /var/log/asterisk/full 里抠 MESSAGE 和 401 的包，journalctl 的 console 日志没有这些包所以不用它）+ 诊断区里一个“SIP 抓包（约40秒）”按钮，点一下等 40 秒，包直接显示在页面上。拨号规则、pjsip 配置、短信收发逻辑都没动，只加诊断。"
+  "version": "1.2.3",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.3.zip",
+  "sha256": "ff26533904f53f7e4d0bbb5f9936803be5b80b951052467ae4a51faa2cb0536a",
+  "notes": "日志修复 + 抓包兜底版：v1.2.2 的 SIP 抓包第一次用就失败——读不到 /var/log/asterisk/full（ENOENT），因为安装脚本从没配过 logger.conf，Asterisk 的 full 日志通道（带 verbose，pjsip logger 的包只写这里）根本没建出来。本版补 src/asterisk/logger.conf 模板（console / messages / full 三个标准通道，full 开 verbose），更新器安装时写进 /etc/asterisk/logger.conf、建好 /var/log/asterisk 目录和属主、logger reload 一次（不用重启 Asterisk），full 日志就建出来了；抓包前还会先确认文件在不在，不在就再 reload 一次，还不在就走 console 日志兜底（journalctl 最近 2 分钟的 MESSAGE/401 行，输出里明确标“兜底”，并附日志状态探针：logger.conf 在不在、[logfiles] 里有没有 full+verbose、目录属主）。短信 401 本身还没修——抓包就是为了看真包，拨号规则、pjsip 配置、短信收发逻辑都没动，只修日志和抓包。"
 }
