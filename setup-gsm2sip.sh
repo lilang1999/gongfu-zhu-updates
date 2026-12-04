@@ -21,6 +21,11 @@
 #   SIM：18808580109，国际格式 +8618808580109。
 #   音频策略已验证：incall_music_uplink + Telephony Tx 都有。
 #
+# 版本：v1.1.0（一键更新：控制台里点“检查更新”就能装新版，
+#   和功夫豬的推送更新一样，见 README 第十节）。
+#   控制台源码的事实来源是 src/server.js、src/index.html、src/sms-store.py，
+#   改源码只改 src/，再跑 python3 sync-setup.py 同步进这个脚本。
+#
 # 本脚本可重复跑（幂等）：已装的会跳过，配置文件会先备份再覆盖。
 set -euo pipefail
 
@@ -56,6 +61,8 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
+GW_VERSION="1.1.0"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
 SCREEN_DIR="/opt/ws-scrcpy"
@@ -85,7 +92,7 @@ export DEBIAN_FRONTEND=noninteractive
 log "2/9 安装基础包、Node.js、Asterisk"
 apt-get update -y
 apt-get install -y ca-certificates curl gnupg git unzip jq python3 \
-  android-tools-adb ufw
+  android-tools-adb ufw build-essential
 
 if ! command -v node >/dev/null 2>&1; then
   log "装 Node.js 22（控制台和 ws-scrcpy 要用）"
@@ -407,19 +414,24 @@ asterisk -rx "pjsip show endpoints" || warn "pjsip show endpoints 失败，看�
 
 # ================= 5. 统一控制台（Node，无外部依赖） =================
 log "5/9 安装统一控制台（拨号盘 + 短信 + 屏幕，三合一）"
-mkdir -p "$DASH_DIR/public"
+mkdir -p "$DASH_DIR/public" "$DASH_DIR/data"
 backup_file "$DASH_DIR/server.js"
 backup_file "$DASH_DIR/public/index.html"
+backup_file "$DASH_DIR/version.json"
 
 cat > "$DASH_DIR/server.js" <<'JS_EOF'
 // server.js — gsm2sip 统一控制台后端（只用 Node 内置模块，无 npm 依赖）
 // 端口 8081（本机），Nginx 对外是 8080 或 https://gfz.yukiomi.cn/gateway/
 // 功能：/api/status 查 Asterisk 和 ADB；/api/sms/* 收发短信（走 AMI）；
 //       /api/adb/connect 让服务器连上手机的 ADB（屏幕要用）。
+//       /api/version、/api/update/*：一键更新（和功夫豬一样的推送更新：
+//       GitHub 上推新版 manifest，控制台里点一下就安装，不用再跑 Termius）。
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const crypto = require('crypto');
 const { exec } = require('child_process');
 
 const PORT = 8081;
@@ -430,6 +442,17 @@ const AMI_USER = 'dashboard';
 const AMI_PASS = '__AMI_PASS__';
 const SMS_FILE = '/var/lib/asterisk/sms/inbox.json';
 const GW_ENDPOINT = 'gateway-gw1';
+
+// ---- 版本与更新（和功夫豬的更新流程一致）----
+const VERSION_FILE = path.join(__dirname, 'version.json');
+const BAKED_VERSION = '__VERSION__';   // 安装时 setup 脚本替换（只改这一行）
+const UPDATE_MANIFEST_URL = process.env.UPDATE_MANIFEST_URL || '__MANIFEST_URL__';  // 安装时 setup 脚本替换（只改这一行），默认 jsDelivr
+const MANIFEST_CACHE_MS = 2 * 60 * 1000;  // manifest 缓存 2 分钟
+const MAX_ZIP_BYTES = 10 * 1024 * 1024;   // 更新包上限 10MB
+const BACKUP_KEEP = 3;                    // 备份只留最近 3 份
+const DASH_DIR = __dirname;
+const BACKUP_ROOT = path.join(DASH_DIR, 'data');
+const CRED_FILE = '/root/gsm2sip-credentials.txt';
 
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -445,7 +468,7 @@ function readBody(req) {
 }
 function run(cmd) {
   return new Promise((resolve) => {
-    exec(cmd, { timeout: 15000 }, (err, stdout, stderr) => {
+    exec(cmd, { timeout: 20000 }, (err, stdout, stderr) => {
       resolve({ ok: !err, out: stdout || '', err: stderr || '' });
     });
   });
@@ -488,6 +511,212 @@ function isValidPhone(s) {
   return typeof s === 'string' && /^\+?[0-9]{7,15}$/.test(s.trim());
 }
 
+// ---- 更新：版本、manifest、比较、下载、校验、安装 ----
+function currentVersion() {
+  try {
+    const v = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
+    if (v && v.version) return String(v.version);
+  } catch (e) {}
+  return BAKED_VERSION;
+}
+function cmpVer(a, b) {
+  const pa = String(a).split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b).split('.').map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+function fetchJson(url, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { timeout: timeoutMs || 8000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return fetchJson(res.headers.location, timeoutMs).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('HTTP ' + res.statusCode));
+      }
+      let data = '';
+      res.on('data', (c) => { data += c; if (data.length > 200000) req.destroy(new Error('manifest 太大')); });
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)); } catch (e) { reject(new Error('manifest 不是合法 JSON')); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('manifest 请求超时')));
+    req.on('error', reject);
+  });
+}
+let manifestCache = { at: 0, data: null };
+async function fetchManifest(force) {
+  const now = Date.now();
+  if (!force && manifestCache.data && now - manifestCache.at < MANIFEST_CACHE_MS) return manifestCache.data;
+  // 主用 jsDelivr（台湾服务器快），备用 raw.githubusercontent.com
+  const urls = [UPDATE_MANIFEST_URL];
+  const raw = 'https://raw.githubusercontent.com/lilang1999/gongfu-zhu-updates/main/gsm2sip-manifest.json';
+  if (!urls.includes(raw)) urls.push(raw);
+  let lastErr = null;
+  for (const u of urls) {
+    try {
+      const m = await fetchJson(u);
+      if (!m || !m.version || !m.zipUrl || !m.sha256) throw new Error('manifest 缺 version/zipUrl/sha256');
+      manifestCache = { at: now, data: m };
+      return m;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('manifest 拉取失败');
+}
+let updateState = { updating: false, lastCheck: null, lastError: null };
+async function checkUpdate() {
+  const cur = currentVersion();
+  try {
+    const m = await fetchManifest(false);
+    const available = cmpVer(m.version, cur) > 0;
+    updateState.lastCheck = new Date().toISOString();
+    updateState.lastError = null;
+    return { ok: true, current: cur, latest: m.version, available, zipUrl: m.zipUrl, sha256: m.sha256, notes: m.notes || '' };
+  } catch (e) {
+    updateState.lastError = e.message;
+    return { ok: false, current: cur, latest: null, available: false, error: e.message };
+  }
+}
+function downloadFile(url, dest, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const doGet = (u, hops) => {
+      if (hops > 3) return reject(new Error('下载跳转太多'));
+      https.get(u, { timeout: 60000 }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          return doGet(res.headers.location, hops + 1);
+        }
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error('下载失败 HTTP ' + res.statusCode)); }
+        let size = 0;
+        const ws = fs.createWriteStream(dest);
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > maxBytes) { res.destroy(); ws.destroy(); fs.unlink(dest, () => {}); return reject(new Error('更新包超过 10MB')); }
+          ws.write(c);
+        });
+        res.on('end', () => { ws.end(); resolve(size); });
+        res.on('error', reject);
+        ws.on('error', reject);
+      }).on('error', reject);
+    };
+    doGet(url, 0);
+  });
+}
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(file).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex'))).on('error', reject);
+  });
+}
+function readCredentials() {
+  try {
+    const txt = fs.readFileSync(CRED_FILE, 'utf8');
+    const out = {};
+    for (const line of txt.split('\n')) {
+      const m = line.match(/^([A-Z_]+)="([^"]*)"/);
+      if (m) out[m[1]] = m[2];
+    }
+    return out;
+  } catch (e) { return {}; }
+}
+async function doUpdate(res) {
+  if (updateState.updating) { sendJson(res, 409, { ok: false, msg: '正在更新，别重复点' }); return; }
+  updateState.updating = true;
+  const send = (code, obj) => { if (!res.writableEnded) sendJson(res, code, obj); };
+  try {
+    const chk = await checkUpdate();
+    if (!chk.ok) { updateState.updating = false; return send(500, { ok: false, msg: '检查更新失败：' + (chk.error || '') }); }
+    if (!chk.available) { updateState.updating = false; return send(200, { ok: false, msg: '已经是最新版 ' + chk.current }); }
+    const m = await fetchManifest(true);
+    const zipPath = '/tmp/gsm2sip-update-' + m.version + '.zip';
+    await downloadFile(m.zipUrl, zipPath, MAX_ZIP_BYTES);
+    const sum = await sha256File(zipPath);
+    if (sum.toLowerCase() !== String(m.sha256).toLowerCase()) {
+      fs.unlink(zipPath, () => {});
+      throw new Error('SHA-256 对不上，更新包可能被篡改或没传完');
+    }
+    // 校验 zip 内容：必须有 version.json / server.js / public/index.html
+    const list = await run('unzip -l "' + zipPath + '" 2>&1');
+    for (const need of ['version.json', 'server.js', 'public/index.html']) {
+      if (!list.out.includes(need)) throw new Error('更新包里缺 ' + need);
+    }
+    const tmpDir = '/tmp/gsm2sip-update-' + m.version;
+    await run('rm -rf "' + tmpDir + '" && mkdir -p "' + tmpDir + '"');
+    const un = await run('unzip -o "' + zipPath + '" -d "' + tmpDir + '" 2>&1');
+    if (!un.ok) throw new Error('解压失败');
+    const zv = JSON.parse(fs.readFileSync(path.join(tmpDir, 'version.json'), 'utf8'));
+    if (String(zv.version) !== String(m.version)) throw new Error('包里的版本和 manifest 对不上');
+    // 备份当前文件（只留最近 3 份）
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const bakDir = path.join(BACKUP_ROOT, 'backup-' + ts);
+    fs.mkdirSync(bakDir, { recursive: true });
+    const toBak = [
+      [path.join(DASH_DIR, 'server.js'), 'server.js'],
+      [path.join(DASH_DIR, 'public', 'index.html'), 'index.html'],
+      ['/usr/local/bin/sms-store.py', 'sms-store.py'],
+      [VERSION_FILE, 'version.json'],
+    ];
+    for (const [src, name] of toBak) {
+      try { if (fs.existsSync(src)) fs.copyFileSync(src, path.join(bakDir, name)); } catch (e) {}
+    }
+    try {
+      const dirs = fs.readdirSync(BACKUP_ROOT).filter((d) => d.startsWith('backup-')).sort();
+      while (dirs.length > BACKUP_KEEP) {
+        const old = dirs.shift();
+        fs.rmSync(path.join(BACKUP_ROOT, old), { recursive: true, force: true });
+      }
+    } catch (e) {}
+    // 覆盖文件（白名单）。永不覆盖：密码文件、短信收件箱、Asterisk 配置、ws-scrcpy。
+    fs.copyFileSync(path.join(tmpDir, 'server.js'), path.join(DASH_DIR, 'server.js'));
+    fs.copyFileSync(path.join(tmpDir, 'public', 'index.html'), path.join(DASH_DIR, 'public', 'index.html'));
+    fs.copyFileSync(path.join(tmpDir, 'version.json'), VERSION_FILE);
+    if (fs.existsSync(path.join(tmpDir, 'sms-store.py'))) {
+      fs.copyFileSync(path.join(tmpDir, 'sms-store.py'), '/usr/local/bin/sms-store.py');
+      fs.chmodSync('/usr/local/bin/sms-store.py', 0o755);
+    }
+    if (fs.existsSync(path.join(tmpDir, 'setup-gsm2sip.sh'))) {
+      fs.copyFileSync(path.join(tmpDir, 'setup-gsm2sip.sh'), '/usr/local/bin/setup-gsm2sip.sh');
+      fs.chmodSync('/usr/local/bin/setup-gsm2sip.sh', 0o755);
+    }
+    // 把密码和版本重新注入新文件。只改赋值行（正则锚定），不用占位符
+    // 字符串做替换——占位符字面量一旦出现在注入代码本身，安装时的
+    // 全局替换会把注入代码也改掉，下次更新就注不进去了（已验证过的坑）。
+    const creds = readCredentials();
+    if (!creds.AMI_PASS || !creds.WEB_PASS) {
+      throw new Error('没找到 /root/gsm2sip-credentials.txt，密码无法注入，更新已停止（旧文件已备份在 ' + bakDir + '，可手动还原）');
+    }
+    const repSrv = [
+      [/const AMI_PASS = '[^']*';/, "const AMI_PASS = '" + creds.AMI_PASS + "';"],
+      [/const BAKED_VERSION = '[^']*';/, "const BAKED_VERSION = '" + m.version + "';"],
+      [/const UPDATE_MANIFEST_URL = process\.env\.UPDATE_MANIFEST_URL \|\| '[^']*';/, "const UPDATE_MANIFEST_URL = process.env.UPDATE_MANIFEST_URL || '" + UPDATE_MANIFEST_URL + "';"],
+    ];
+    let srv = fs.readFileSync(path.join(DASH_DIR, 'server.js'), 'utf8');
+    for (const [re, val] of repSrv) {
+      if (!re.test(srv)) throw new Error('新版 server.js 里找不到赋值行：' + re);
+      srv = srv.replace(re, val);
+    }
+    fs.writeFileSync(path.join(DASH_DIR, 'server.js'), srv);
+    let idx = fs.readFileSync(path.join(DASH_DIR, 'public', 'index.html'), 'utf8');
+    if (!/SIP_PASS = '[^']*';/.test(idx)) throw new Error('新版 index.html 里找不到 SIP_PASS 赋值行');
+    idx = idx.replace(/SIP_PASS = '[^']*';/, "SIP_PASS = '" + creds.WEB_PASS + "';");
+    fs.writeFileSync(path.join(DASH_DIR, 'public', 'index.html'), idx);
+    // 清理临时文件
+    fs.unlink(zipPath, () => {});
+    await run('rm -rf "' + tmpDir + '"');
+    updateState.updating = false;
+    send(200, { ok: true, version: m.version, msg: '更新已装好，控制台正在重启，10 秒后刷新页面' });
+    setTimeout(() => process.exit(0), 600);   // systemd 会自动重启控制台
+  } catch (e) {
+    updateState.updating = false;
+    updateState.lastError = e.message;
+    send(500, { ok: false, msg: '更新失败：' + e.message });
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (req.method === 'GET' && url.pathname === '/') {
@@ -497,6 +726,19 @@ const server = http.createServer(async (req, res) => {
       res.end(data);
     });
     return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/version') {
+    return sendJson(res, 200, { version: currentVersion() });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/update/check') {
+    const r = await checkUpdate();
+    return sendJson(res, r.ok ? 200 : 500, r);
+  }
+  if (req.method === 'GET' && url.pathname === '/api/update/status') {
+    return sendJson(res, 200, { updating: updateState.updating, current: currentVersion(), lastCheck: updateState.lastCheck, lastError: updateState.lastError });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/update') {
+    return doUpdate(res);
   }
   if (req.method === 'GET' && url.pathname === '/api/status') {
     const [pjsip, adb] = await Promise.all([
@@ -547,10 +789,32 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(404); res.end('not found');
 });
 server.listen(PORT, HOST, () => {
-  console.log('gsm2sip 控制台已启动：http://' + HOST + ':' + PORT + '/');
+  console.log('gsm2sip 控制台已启动：http://' + HOST + ':' + PORT + '/（版本 ' + currentVersion() + '）');
 });
 JS_EOF
-sed -i "s/__AMI_PASS__/${AMI_PASS}/g" "$DASH_DIR/server.js"
+# 注入密码与版本：只改赋值行（正则锚定，count=1），不用全局 sed——
+# 全局 sed 会把更新器里的注入代码本身也替换掉，导致下次更新注不进密码。
+python3 - "$AMI_PASS" "$GW_VERSION" "$UPDATE_MANIFEST_URL" "$WEB_PASS" <<'PY_INJECT_EOF'
+import re, sys
+ami, ver, url, web = sys.argv[1:5]
+p = "/opt/gsm2sip-dashboard/server.js"
+s = open(p, encoding="utf-8").read()
+s, n1 = re.subn(r"const AMI_PASS = '[^']*';", "const AMI_PASS = '" + ami + "';", s, count=1)
+s, n2 = re.subn(r"const BAKED_VERSION = '[^']*';", "const BAKED_VERSION = '" + ver + "';", s, count=1)
+s, n3 = re.subn(r"const UPDATE_MANIFEST_URL = process\.env\.UPDATE_MANIFEST_URL \|\| '[^']*';",
+                "const UPDATE_MANIFEST_URL = process.env.UPDATE_MANIFEST_URL || '" + url + "';", s, count=1)
+assert n1 == 1 and n2 == 1 and n3 == 1, "server.js 占位符替换失败（%s %s %s）" % (n1, n2, n3)
+open(p, "w", encoding="utf-8").write(s)
+p2 = "/opt/gsm2sip-dashboard/public/index.html"
+h = open(p2, encoding="utf-8").read()
+h, n4 = re.subn(r"SIP_PASS = '[^']*';", "SIP_PASS = '" + web + "';", h, count=1)
+assert n4 == 1, "index.html 占位符替换失败"
+open(p2, "w", encoding="utf-8").write(h)
+print("控制台密码与版本已注入")
+PY_INJECT_EOF
+cat > "$DASH_DIR/version.json" <<EOF
+{"version": "${GW_VERSION}", "app": "gsm2sip-dashboard", "updated": "$(date +%Y-%m-%d)"}
+EOF
 
 cat > "$DASH_DIR/public/index.html" <<'HTML_EOF'
 <!DOCTYPE html>
@@ -580,13 +844,19 @@ input,textarea,select{width:100%;padding:8px;border:1px solid #ccc;border-radius
 .sms small{color:#888}
 iframe{width:100%;height:520px;border:1px solid #ccc;border-radius:8px;background:#000}
 pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-height:200px;font-size:12px}
+#updateModal{display:none;position:fixed;left:0;top:0;width:100%;height:100%;background:rgba(0,0,0,.5);z-index:99}
+#updateModal .box{background:#fff;max-width:420px;margin:120px auto;padding:20px;border-radius:12px}
+#updateModal h3{margin:0 0 10px}
+#updateModal p{font-size:13px;color:#555}
 @media(max-width:700px){main{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <header>
   <h1>云手机控制台</h1>
-  <p>GT5 网关（+8618808580109）· 电话走 GSM · 短信走 SIP · 屏幕走 ADB / scrcpy</p>
+  <p>GT5 网关（+8618808580109）· 电话走 GSM · 短信走 SIP · 屏幕走 ADB / scrcpy
+  · <span id="verBadge">v…</span>
+  <button id="btnCheckUpdate" style="padding:2px 10px;margin-left:6px">检查更新</button></p>
 </header>
 <main>
   <div class="card">
@@ -626,13 +896,24 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     <pre id="statusOut">点“刷新状态”查看 Asterisk 端点和 ADB 设备。</pre>
   </div>
 </main>
+<div id="updateModal">
+  <div class="box">
+    <h3>发现新版本 <span id="updVer"></span></h3>
+    <p id="updNotes"></p>
+    <p>当前版本：<span id="updCur"></span> → 新版本：<span id="updNew"></span></p>
+    <p><button id="btnDoUpdate">立即更新</button>
+    <button id="btnCloseUpdate" class="ghost">稍后再说</button></p>
+    <p id="updMsg"></p>
+  </div>
+</div>
 <script>
 (function(){
   var host = window.location.hostname;
+  var API_BASE = window.location.pathname.indexOf('/gateway/') === 0 ? '/gateway' : '';
   var isHttps = window.location.protocol === 'https:';
-  // 网页电话用 WSS（有证书）或 WS；端口 8089（WSS）/ 8088（WS）
-  var wsUrl = isHttps ? 'wss://' + host + ':8089/ws' : 'ws://' + host + ':8088/ws';
-  var SIP_USER = '101', SIP_PASS = 'PXGeATAVmfYazryUoxWq';
+  // 网页电话用 WSS（有证书）或 WS；走 /gateway/ 时经 Nginx 的 /gateway/ws，否则直连 8088/8089
+  var wsUrl = API_BASE ? (isHttps ? 'wss://' + host + '/gateway/ws' : 'ws://' + host + '/gateway/ws') : (isHttps ? 'wss://' + host + ':8089/ws' : 'ws://' + host + ':8088/ws');
+  var SIP_USER = '101', SIP_PASS = '__WEB_PASS__';
   var ua = null, session = null;
   var statusEl = document.getElementById('callStatus');
   function setStatus(t){ statusEl.textContent = t; }
@@ -695,7 +976,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   document.getElementById('btnReg').onclick = register;
   // 短信
   function loadSms(){
-    fetch('/api/sms/inbox').then(function(r){ return r.json(); }).then(function(list){
+    fetch(API_BASE + '/api/sms/inbox').then(function(r){ return r.json(); }).then(function(list){
       var el = document.getElementById('smsList');
       if (!list || !list.length) { el.innerHTML = '<p style="color:#888">收件箱是空的</p>'; return; }
       el.innerHTML = list.slice().reverse().map(function(m){
@@ -708,7 +989,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     var to = document.getElementById('smsTo').value.trim();
     var body = document.getElementById('smsBody').value.trim();
     if (!to || !body) { alert('收件人和内容都要填'); return; }
-    fetch('/api/sms/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    fetch(API_BASE + '/api/sms/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ to: to, body: body }) })
       .then(function(r){ return r.json(); })
       .then(function(j){ alert(j.msg || (j.ok ? '已发送' : '发送失败')); if (j.ok) document.getElementById('smsBody').value=''; });
@@ -718,7 +999,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   document.getElementById('btnAdb').onclick = function(){
     var h = document.getElementById('adbHost').value.trim();
     if (!h) { alert('先填手机地址（Tailscale IP 或公网 IP）'); return; }
-    fetch('/api/adb/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    fetch(API_BASE + '/api/adb/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ host: h }) })
       .then(function(r){ return r.json(); })
       .then(function(j){ document.getElementById('adbMsg').textContent = j.msg || ''; });
@@ -731,13 +1012,59 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     document.getElementById('screenFrame').src = url;
   };
   document.getElementById('btnStatus').onclick = function(){
-    fetch('/api/status').then(function(r){ return r.json(); }).then(function(j){
+    fetch(API_BASE + '/api/status').then(function(r){ return r.json(); }).then(function(j){
       document.getElementById('statusOut').textContent = '--- Asterisk ---\n' + (j.pjsip || '') + '\n--- ADB ---\n' + (j.adb || '');
     });
   };
   loadSms();
   setInterval(loadSms, 15000);
   register();
+})();
+// ---- 一键更新（和功夫豬一样：推送到 GitHub，控制台里点一下安装）----
+(function(){
+  var API_BASE = window.location.pathname.indexOf('/gateway/') === 0 ? '/gateway' : '';
+  var shownFor = '';
+  function loadVer(){
+    fetch(API_BASE + '/api/version').then(function(r){ return r.json(); }).then(function(j){
+      document.getElementById('verBadge').textContent = 'v' + (j.version || '');
+    }).catch(function(){});
+  }
+  function checkUpdate(showPopup){
+    fetch(API_BASE + '/api/update/check').then(function(r){ return r.json(); }).then(function(j){
+      if (j.ok && j.available) {
+        document.getElementById('updVer').textContent = 'v' + j.latest;
+        document.getElementById('updCur').textContent = 'v' + j.current;
+        document.getElementById('updNew').textContent = 'v' + j.latest;
+        document.getElementById('updNotes').textContent = j.notes || '';
+        document.getElementById('updMsg').textContent = '';
+        if (showPopup || shownFor !== j.latest) {
+          shownFor = j.latest;
+          document.getElementById('updateModal').style.display = 'block';
+        }
+      } else if (showPopup) {
+        alert(j.ok ? '已经是最新版 v' + j.current : '检查失败：' + (j.error || ''));
+      }
+    }).catch(function(){ if (showPopup) alert('检查更新失败，稍后再试'); });
+  }
+  document.getElementById('btnCheckUpdate').onclick = function(){ checkUpdate(true); };
+  document.getElementById('btnCloseUpdate').onclick = function(){
+    document.getElementById('updateModal').style.display = 'none';
+  };
+  document.getElementById('btnDoUpdate').onclick = function(){
+    var m = document.getElementById('updMsg');
+    m.textContent = '正在下载更新包、校验、备份、安装…别关页面';
+    fetch(API_BASE + '/api/update', { method: 'POST' }).then(function(r){ return r.json(); }).then(function(j){
+      if (j.ok) {
+        m.textContent = '更新已装好，控制台正在重启，10 秒后自动刷新页面…';
+        setTimeout(function(){ location.reload(); }, 12000);
+      } else {
+        m.textContent = '更新失败：' + (j.msg || '');
+      }
+    }).catch(function(){ m.textContent = '请求失败，控制台可能正在重启，等 10 秒后刷新看看'; });
+  };
+  loadVer();
+  checkUpdate(false);
+  setInterval(function(){ checkUpdate(false); }, 60000);
 })();
 </script>
 </body>
@@ -769,22 +1096,15 @@ sleep 2
 systemctl status gsm2sip-dashboard --no-pager | head -n 15 || true
 curl -fsS "http://127.0.0.1:${DASH_PORT}/api/sms/inbox" || warn "控制台 /api/sms/inbox 没回，查 journalctl -u gsm2sip-dashboard"
 
-# ================= 6. 修控制台的路径（走 /gateway/ 时 API 和 WS 也走同前缀） =================
-log "6/9 修控制台路径（支持 https://gfz.yukiomi.cn/gateway/ 访问）"
-python3 - <<'PY_PATCH_EOF'
-import re
-p = "/opt/gsm2sip-dashboard/public/index.html"
-s = open(p, encoding="utf-8").read()
-# API 前缀：走 /gateway/ 时 fetch 也要带 /gateway 前缀
-s = s.replace("  var host = window.location.hostname;",
-              "  var host = window.location.hostname;\n  var API_BASE = window.location.pathname.indexOf('/gateway/') === 0 ? '/gateway' : '';")
-s = s.replace("fetch('/api/", "fetch(API_BASE + '/api/")
-# WS 地址：走 /gateway/ 时经 Nginx 的 /gateway/ws，否则直连 8088/8089
-s = s.replace("  var wsUrl = isHttps ? 'wss://' + host + ':8089/ws' : 'ws://' + host + ':8088/ws';",
-              "  var wsUrl = API_BASE ? (isHttps ? 'wss://' + host + '/gateway/ws' : 'ws://' + host + '/gateway/ws') : (isHttps ? 'wss://' + host + ':8089/ws' : 'ws://' + host + ':8088/ws');")
-open(p, "w", encoding="utf-8").write(s)
-print("index.html 已打补丁")
-PY_PATCH_EOF
+# ================= 6. 检查控制台路径配置（v1.1.0 起已内置，无需打补丁） =================
+log "6/9 检查控制台路径配置（支持 https://gfz.yukiomi.cn/gateway/ 访问）"
+# v1.0 的 index.html 需要打补丁才认 /gateway/ 前缀；v1.1.0 起 API_BASE
+# 逻辑直接写在源码里（src/index.html），这里只做检查，缺了就报错提醒。
+if grep -q "API_BASE" "$DASH_DIR/public/index.html"; then
+  echo "index.html 已含 /gateway/ 前缀逻辑，跳过"
+else
+  warn "index.html 里没找到 API_BASE，走 /gateway/ 访问时 API 会 404，检查源码"
+fi
 systemctl restart gsm2sip-dashboard
 sleep 1
 
@@ -967,6 +1287,7 @@ echo "============================================================"
 echo "控制台（网页，三合一）："
 echo "  http://${VPS_IP}:${NGINX_DASH_PORT}/"
 echo "  https://${DOMAIN}/gateway/   （如果 Nginx 那步成功了）"
+echo "控制台版本：${GW_VERSION}（以后有新版，控制台顶上点“检查更新”一键安装）"
 echo "屏幕直连：http://${VPS_IP}:${NGINX_DASH_PORT}/screen/"
 echo ""
 echo "gsm2sip App 里填（GT5 手机上，设置齿轮）："

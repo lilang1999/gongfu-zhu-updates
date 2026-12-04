@@ -1,0 +1,7 @@
+{
+  "app": "gsm2sip-dashboard",
+  "version": "1.1.0",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.0.zip",
+  "sha256": "a79e293d409e33b982580398c199cf46e978615591325c98b7116289c681065f",
+  "notes": "控制台一键更新：新增版本检查与更新弹窗；修网页电话密码（旧版写死的密码和服务器对不上，更新后自动修好）；脚本已加 build-essential（ws-scrcpy 不再缺 make）。"
+}
