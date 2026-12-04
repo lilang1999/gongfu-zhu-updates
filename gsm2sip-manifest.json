@@ -1,7 +1,7 @@
 {
   "app": "gsm2sip-dashboard",
-  "version": "1.1.9",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.1.9.zip",
-  "sha256": "34a034184c68584d7012e5cdaf88a9c02128da8ccd60abd9d83fce45cacca703",
-  "notes": "修外呼真号码永远 404 的真根因：拨号规则写的是 Dial(PJSIP/lilang888/+8618808580108)，但斜杠后面那段在 chan_pjsip 里是 AOR 名，不是被叫号——Asterisk 去找一个叫 \"+8618808580108\" 的 AOR，找不到就把这串当 URI 去建 dialog，它不是合法 SIP URI（没 scheme、没 host），建 dialog 失败 → cause 3 No route to destination → 主叫听到 404，网关连 INVITE 都收不到（已对 Asterisk 20.6.0 源码核对）。号码里的 + 是无辜的，去掉 + 也一样失败；正确写法是 PJSIP/号码@网关（user@endpoint），+86 照样进 Request-URI。现在 _+86X. 和 _0X. 都改成这种写法，X-GSM-Forward 头还是完整 +86 号码。顺手修了短信：MessageSend 必须写 pjsip: 前缀（tech 名是小写 pjsip 精确匹配，写 PJSIP/ 没冒号会报 INVALID_PROTOCOL），号码同样用 PJSIP/号码@网关形式；来电短信转发也改成 pjsip: 前缀。另：拨号盘 00 开头现在按国际冠码处理（0086... → +86...，以前只去一个 0 会拼出 +86086...）。"
+  "version": "1.2.0",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.0.zip",
+  "sha256": "7df1e02245b839b5cfc13ded18b3de8b083961123050cbba3818cf81b9122342",
+  "notes": "修外呼拨号时听不到回铃音：网关只回 180 Ringing 且不带 SDP（无早期媒体），甚至什么都不回直到接通，Asterisk 没有音频可传给主叫。外呼 Dial 加 r（Asterisk 一开始就给主叫发 180），页面收到 progress 就用 Web Audio 播 450Hz、1秒响4秒停的中国回铃音；远端真音频一到就停本地音；3 秒没收到任何信令也播本地音兜底。对方正忙（486）/暂时无法接通（480）/无人接听（408）时播 3 秒忙音并写明原因。另：页面重做成 iOS 风格深色拨号器——黑底、圆键拨号盘（带字母，长按 0 出 +）、大绿拨打键、底部 5 个标签（短信息/最近通话/拨号键盘/通讯录/更多），短信未读角标、通话记录、通讯录（本机存），屏幕/状态/诊断/更新都收进“更多”。另修“上次检查”永远是 —：loadVer 不再把时间写回空。"
 }

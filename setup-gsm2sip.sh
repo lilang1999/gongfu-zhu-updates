@@ -69,7 +69,7 @@ fi
 DASH_PORT="8081"                      # 控制台本机端口（Nginx / 8080 对外）
 SCREEN_PORT="8000"                    # ws-scrcpy 本机端口
 NGINX_DASH_PORT="8080"                # 控制台对外端口（不用 Nginx 也能直接访问）
-GW_VERSION="1.1.9"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
+GW_VERSION="1.2.0"                    # 控制台版本（更新包 version.json 里的版本要和这个一致）
 UPDATE_MANIFEST_URL="https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-manifest.json"
 AST_SMS_DIR="/var/lib/asterisk/sms"
 DASH_DIR="/opt/gsm2sip-dashboard"
@@ -361,14 +361,26 @@ exten => _+86X.,1,NoOp(Inbound GSM call for ${EXTEN} from ${CALLERID(num)})
 ; res_pjsip.c ast_sip_create_dialog_uac 已核对）。号码里的 + 是无辜的：
 ; user@endpoint 形式下 +86 照样进 Request-URI，网关也认（它先读
 ; X-GSM-Forward，Request-URI 里 +86 开头的号码也算可拨）。
+; v1.2.0：外呼 Dial 加 r——拨号时主叫听不到“嘟—嘟—”回铃音的真根因：
+; 网关（gsm2sip App）收到 INVITE 后只回 180 Ringing 且不带 SDP（无早期
+; 媒体），甚至可能什么都不回直到接通，Asterisk 没有音频可传给主叫，网页
+; 电话这边只能干等到对方开口才有声音。r 让 Asterisk 在 Dial 一开始就给
+; 主叫发 180 Ringing（SIP 下这只是一个信令，话机自己要负责出回铃音——
+; 所以页面也同时加了本地回铃音：progress 事件一到就用 Web Audio 播
+; 450Hz、1秒响4秒停的中国回铃音；远端真音频一到就停本地音，不会重音）。
+; r 只影响“还没接通”这段，接通后语音照常；网关本来就不送早期媒体，r
+; 没杀掉任何真音频。内部分机（101/lilang）不加 r：对方话机自己会回
+; 180，页面本地音一样盖得住。来电振铃（gateway-incoming）也不加：GSM
+; 主叫听的是移动网络自己的回铃音。没用 Progress()/Answer() 前置：那会
+; 改呼叫进展语义，r + 页面本地音已够用。
 exten => _+86X.,1,NoOp(Outbound via GSM gateway to ${EXTEN})
  same => n,Set(PJSIP_HEADER(add,X-GSM-Forward)=${EXTEN})
- same => n,Dial(PJSIP/${EXTEN}@__GW_USER__,60,tT)
+ same => n,Dial(PJSIP/${EXTEN}@__GW_USER__,60,trT)
  same => n,Hangup()
 ; 0 开头的国内号也行，自动补 +86
 exten => _0X.,1,NoOp(Outbound via GSM gateway to ${EXTEN})
  same => n,Set(PJSIP_HEADER(add,X-GSM-Forward)=+86${EXTEN:1})
- same => n,Dial(PJSIP/+86${EXTEN:1}@__GW_USER__,60,tT)
+ same => n,Dial(PJSIP/+86${EXTEN:1}@__GW_USER__,60,trT)
  same => n,Hangup()
 ; 内部分机互打
 exten => __IPHONE_USER__,1,Dial(PJSIP/__IPHONE_USER__,30,tT)
@@ -1774,93 +1786,178 @@ cat > "$DASH_DIR/public/index.html" <<'HTML_EOF'
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>云手机控制台 — 电话 / 短信 / 屏幕</title>
 <script src="jssip.min.js"></script>
 <style>
-body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f4f2ee;color:#222}
-header{background:#3E2A1E;color:#fff;padding:14px 18px}
-header h1{margin:0;font-size:18px}
-header p{margin:4px 0 0;font-size:12px;opacity:.85}
-main{max-width:1100px;margin:0 auto;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:14px}
-.card h2{margin:0 0 10px;font-size:16px}
-.card.full{grid-column:1/-1}
-button{padding:8px 14px;border-radius:8px;border:1px solid #ccc;background:#2F4F3E;color:#fff;cursor:pointer}
-button.ghost{background:#fff;color:#222}
-input,textarea,select{width:100%;padding:8px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box}
-.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:300px}
-.pad button{font-size:20px;padding:12px 0;background:#F7F5F0;color:#222}
-#callStatus{margin:8px 0;font-weight:bold}
-#smsList{max-height:300px;overflow:auto}
-.sms{border-bottom:1px solid #eee;padding:8px 0}
-.sms small{color:#888}
-iframe{width:100%;height:520px;border:1px solid #ccc;border-radius:8px;background:#000}
-pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-height:200px;font-size:12px}
-#autoUpdBanner button.ghost{background:#fff;color:#222}
-@media(max-width:700px){main{grid-template-columns:1fr}}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#000;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-tap-highlight-color:transparent}
+body{min-height:100vh}
+button{font-family:inherit}
+/* 顶部：线路 + 注册状态 + 版本 */
+#topBar{display:flex;align-items:center;justify-content:space-between;padding:calc(10px + env(safe-area-inset-top)) 16px 6px;max-width:480px;margin:0 auto}
+#linePill{color:#0a84ff;font-size:15px;font-weight:600}
+#topRight{display:flex;align-items:center;gap:6px;font-size:12px;color:#8e8e93}
+.dot{width:8px;height:8px;border-radius:50%;background:#ff3b30;display:inline-block}
+.dot.on{background:#30d158}
+/* 自动更新横幅 */
+#autoUpdBanner{display:none;background:#1c1c1e;color:#fff;padding:10px 16px;font-size:14px;max-width:480px;margin:0 auto;border-bottom:1px solid #2c2c2e}
+#autoUpdBanner button{padding:4px 12px;margin-left:10px;border-radius:8px;border:1px solid #3a3a3c;background:#0a84ff;color:#fff;cursor:pointer}
+#autoUpdBanner button.ghost{background:transparent;color:#fff}
+/* 通话中小药丸（在别的标签页时点此回拨号页） */
+#callPill{position:fixed;left:50%;transform:translateX(-50%);bottom:92px;z-index:30;background:#30d158;color:#fff;border:none;border-radius:999px;padding:9px 18px;font-size:14px;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.5);cursor:pointer}
+main{max-width:480px;margin:0 auto;padding:6px 16px 130px}
+.view{display:none}
+.view.active{display:block}
+.view h3{color:#fff;font-size:15px;margin:18px 0 8px}
+.card{background:#1c1c1e;border-radius:14px;padding:12px;margin-bottom:12px}
+.card p{margin:0 0 8px}
+input,textarea,select{width:100%;padding:10px;border:1px solid #3a3a3c;border-radius:10px;background:#2c2c2e;color:#fff;font-size:15px;box-sizing:border-box}
+input:focus,textarea:focus{outline:none;border-color:#0a84ff}
+.btnPrimary{background:#0a84ff;color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:15px;cursor:pointer}
+.btnGhost{background:transparent;border:1px solid #3a3a3c;color:#fff;border-radius:10px;padding:10px 16px;font-size:15px;cursor:pointer}
+.ghostBtn{background:none;border:1px solid #3a3a3c;color:#0a84ff;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer}
+/* 号码显示 + 退格 */
+.numWrap{position:relative;margin:16px 0 2px}
+#dialNum{width:100%;background:transparent;border:none;outline:none;color:#fff;font-size:38px;font-weight:300;text-align:center;padding:6px 44px 6px 12px;letter-spacing:1px}
+#btnBackspace{position:absolute;right:0;top:50%;transform:translateY(-50%);background:none;border:none;color:#8e8e93;font-size:24px;padding:10px;cursor:pointer}
+#callStatus{text-align:center;color:#8e8e93;font-size:14px;min-height:20px;margin:2px 0;word-break:break-all}
+#callTimer{text-align:center;color:#fff;font-size:18px;margin:2px 0}
+/* 拨号盘：iOS 样式圆键 */
+.pad{display:grid;grid-template-columns:repeat(3,76px);gap:14px 18px;justify-content:center;margin:20px auto 8px}
+.pad button{width:76px;height:76px;border-radius:50%;border:none;background:#1c1c1e;color:#fff;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0}
+.pad button:active{background:#3a3a3c}
+.pad .d{font-size:32px;line-height:1;font-weight:300}
+.pad .s{font-size:11px;letter-spacing:2px;color:#c7c7c7;margin-top:3px}
+.callBtnRow{display:flex;justify-content:center;margin:14px 0 6px}
+.callBtn{width:76px;height:76px;border-radius:50%;border:none;background:#30d158;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.callBtn:active{background:#28b346}
+.hangBtn{width:76px;height:76px;border-radius:50%;border:none;background:#ff3b30;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.hangBtn svg{transform:rotate(135deg)}
+#callActions{display:flex;justify-content:center;gap:14px;margin:16px 0}
+#callActions button{width:64px;height:64px;border-radius:50%;border:none;background:#1c1c1e;color:#fff;font-size:13px;cursor:pointer}
+#callActions button.on{background:#0a84ff}
+#dialHint{text-align:center;color:#8e8e93;font-size:12px;margin:10px 0}
+/* 列表行 */
+.row{display:flex;align-items:center;gap:10px;padding:12px 4px;border-bottom:1px solid #2c2c2e;cursor:pointer}
+.row small{color:#8e8e93}
+.sms{border-bottom:1px solid #2c2c2e;padding:10px 0}
+.sms small{color:#8e8e93}
+pre{background:#111;color:#0f0;padding:10px;border-radius:10px;overflow:auto;max-height:220px;font-size:12px;white-space:pre-wrap;word-break:break-all}
+iframe{width:100%;height:480px;border:1px solid #2c2c2e;border-radius:10px;background:#000}
+/* 底部标签栏：悬浮圆角胶囊，5 个标签 */
+#tabBar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(480px,calc(100% - 24px));background:#1c1c1e;border-radius:999px;display:flex;justify-content:space-around;padding:6px 4px;z-index:20;box-shadow:0 4px 20px rgba(0,0,0,.6)}
+.tab{position:relative;background:none;border:none;color:#8e8e93;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;padding:7px 12px;cursor:pointer;border-radius:18px}
+.tab.active{color:#0a84ff;background:#111112}
+.tabIcon svg{width:24px;height:24px;display:block}
+.tabBadge{position:absolute;top:0;right:4px;background:#ff3b30;color:#fff;font-size:10px;font-weight:700;min-width:18px;height:18px;border-radius:9px;display:flex;align-items:center;justify-content:center;padding:0 4px}
+@media(max-width:360px){
+  .pad{grid-template-columns:repeat(3,68px);gap:12px}
+  .pad button{width:68px;height:68px}
+  .callBtn,.hangBtn{width:68px;height:68px}
+  #dialNum{font-size:32px}
+}
 </style>
 </head>
 <body>
-<header>
-  <h1>云手机控制台</h1>
-  <p>GT5 网关（+8618808580109）· 电话走 GSM · 短信走 SIP · 屏幕走 ADB / scrcpy
-  · <span id="verBadge">v…</span>
-  <button id="btnCheckUpdate" style="padding:2px 10px;margin-left:6px">检查更新</button></p>
-  <p id="updateLine" style="font-size:12px;opacity:.85;margin:4px 0 0">上次检查：— · 当前 v… · 最新 v…</p>
-</header>
-<div id="autoUpdBanner" style="display:none;background:#2F4F3E;color:#fff;padding:10px 18px;font-size:14px">
-  <span id="autoUpdText"></span>
-  <button id="btnUpdNow" style="margin-left:10px;padding:4px 12px">立即安装</button>
-  <button id="btnUpdLater" class="ghost" style="padding:4px 12px">稍后</button>
+<div id="topBar">
+  <div id="linePill" title="去电线路：GT5 网关 SIM">+8618808580109 ⌄</div>
+  <div id="topRight"><span id="regDot" class="dot"></span><span id="regText">未注册</span><span id="verBadge">v…</span></div>
 </div>
+<div id="autoUpdBanner">
+  <span id="autoUpdText"></span>
+  <button id="btnUpdNow">立即安装</button>
+  <button id="btnUpdLater" class="ghost">稍后</button>
+</div>
+<button id="callPill" style="display:none">● 通话中 <span id="callPillTimer">00:00</span> · 点此返回</button>
 <main>
-  <div class="card">
-    <h2>电话（网页电话，分机 101）</h2>
+  <!-- 拨号键盘（默认页） -->
+  <section id="view-dial" class="view active">
+    <div class="numWrap">
+      <input id="dialNum" readonly inputmode="tel" autocomplete="off" placeholder="">
+      <button id="btnBackspace" title="删除">⌫</button>
+    </div>
     <div id="callStatus">未注册</div>
+    <div id="callTimer" style="display:none">00:00</div>
     <audio id="remoteAudio" autoplay playsinline style="display:none"></audio>
-    <div id="wsDiagLine" style="font-size:12px;color:#666;margin:4px 0">WS 地址：—</div>
-    <input id="dialNum" placeholder="要拨的号码，如 +86138xxxxxxxx 或 138xxxxxxxx">
     <div class="pad" id="pad"></div>
-    <p>
-      <button id="btnCall">拨打</button>
-      <button id="btnHang" class="ghost">挂断</button>
-      <button id="btnReg" class="ghost">重新注册</button>
-    </p>
-    <p style="font-size:12px;color:#666">先点“重新注册”，状态变“已注册”才能打。打不通先拨 *43 听回声测试。</p>
-  </div>
-  <div class="card">
-    <h2>短信</h2>
-    <input id="smsTo" placeholder="收件人，如 +86138xxxxxxxx">
-    <textarea id="smsBody" rows="3" placeholder="短信内容"></textarea>
-    <p><button id="btnSendSms">发送短信</button>
-    <button id="btnRefreshSms" class="ghost">刷新收件箱</button></p>
+    <div class="callBtnRow">
+      <button id="btnCall" class="callBtn" title="拨打"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+      <button id="btnHang" class="hangBtn" style="display:none" title="挂断"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+    </div>
+    <div id="callActions" style="display:none">
+      <button id="btnMute">静音</button>
+      <button id="btnShowPad">拨号键盘</button>
+      <button id="btnCallContacts">通讯录</button>
+    </div>
+    <p id="dialHint">打不通先拨 *43 听回声测试 · 长按 0 输入 +</p>
+    <p style="text-align:center"><button id="btnReg" class="ghostBtn">重新注册</button></p>
+  </section>
+  <!-- 短信息 -->
+  <section id="view-sms" class="view">
+    <div class="card">
+      <input id="smsTo" placeholder="收件人，如 +86138xxxxxxxx">
+      <textarea id="smsBody" rows="3" placeholder="短信内容" style="margin-top:8px"></textarea>
+      <p><button id="btnSendSms" class="btnPrimary">发送短信</button>
+      <button id="btnRefreshSms" class="btnGhost">刷新收件箱</button></p>
+    </div>
     <div id="smsList"></div>
-  </div>
-  <div class="card full">
-    <h2>手机屏幕（scrcpy）</h2>
-    <p style="font-size:13px">手机要先连上服务器的 ADB（下面填手机地址点连接，或看 README 的反向隧道 / Tailscale 方法）。连上后点“打开屏幕”。</p>
-    <p>
-      <input id="adbHost" placeholder="手机地址，如 100.x.x.x（Tailscale）或公网 IP" style="max-width:320px">
-      <button id="btnAdb">连接 ADB</button>
-      <button id="btnScreen" class="ghost">打开屏幕（新窗口）</button>
-      <span id="adbMsg"></span>
-    </p>
-    <iframe id="screenFrame" src="about:blank" title="手机屏幕"></iframe>
-  </div>
-  <div class="card full">
-    <h2>状态</h2>
-    <p><button id="btnStatus" class="ghost">刷新状态</button></p>
-    <pre id="statusOut">点“刷新状态”查看 Asterisk 端点和 ADB 设备。</pre>
-  </div>
-  <div class="card full">
-    <h2>诊断（网页电话注册不上先看这里）</h2>
-    <p><button id="btnDiag" class="ghost">刷新诊断</button>
-    <span style="font-size:12px;color:#666">打开页面会自动查一次：WS/WSS 握手通不通、密码三处是不是同一份、Nginx 443 里有没有 /gateway/ws、101 在不在线。</span></p>
-    <pre id="diagOut">正在查…</pre>
-  </div>
+  </section>
+  <!-- 最近通话 -->
+  <section id="view-recents" class="view">
+    <p style="text-align:right"><button id="btnClearHistory" class="ghostBtn">清除记录</button></p>
+    <div id="callHistory"></div>
+  </section>
+  <!-- 通讯录 -->
+  <section id="view-contacts" class="view">
+    <div class="card">
+      <input id="contactName" placeholder="名字">
+      <input id="contactNum" placeholder="号码，如 138xxxxxxxx" style="margin-top:8px">
+      <p><button id="btnAddContact" class="btnPrimary">添加联系人</button></p>
+    </div>
+    <div id="contactList"></div>
+  </section>
+  <!-- 更多：屏幕 / 状态 / 诊断 / 更新 -->
+  <section id="view-more" class="view">
+    <h3>注册</h3>
+    <div class="card">
+      <div id="wsDiagLine" style="font-size:12px;color:#8e8e93;margin-bottom:8px">WS 地址：—</div>
+      <button id="btnRegMore" class="btnGhost">重新注册</button>
+    </div>
+    <h3>手机屏幕（scrcpy）</h3>
+    <div class="card">
+      <p style="font-size:13px;color:#8e8e93">手机要先连上服务器的 ADB（下面填手机地址点连接，或看 README 的反向隧道 / Tailscale 方法）。连上后点“打开屏幕”。</p>
+      <input id="adbHost" placeholder="手机地址，如 100.x.x.x（Tailscale）或公网 IP">
+      <p><button id="btnAdb" class="btnPrimary">连接 ADB</button>
+      <button id="btnScreen" class="btnGhost">打开屏幕（新窗口）</button></p>
+      <span id="adbMsg" style="font-size:13px"></span>
+      <iframe id="screenFrame" src="about:blank" title="手机屏幕" style="margin-top:8px"></iframe>
+    </div>
+    <h3>状态</h3>
+    <div class="card">
+      <p><button id="btnStatus" class="btnGhost">刷新状态</button></p>
+      <pre id="statusOut">点“刷新状态”查看 Asterisk 端点和 ADB 设备。</pre>
+    </div>
+    <h3>诊断（网页电话注册不上先看这里）</h3>
+    <div class="card">
+      <p><button id="btnDiag" class="btnGhost">刷新诊断</button>
+      <span style="font-size:12px;color:#8e8e93">打开页面会自动查一次：WS/WSS 握手通不通、密码三处是不是同一份、Nginx 443 里有没有 /gateway/ws、101 在不在线。</span></p>
+      <pre id="diagOut">正在查…</pre>
+    </div>
+    <h3>更新</h3>
+    <div class="card">
+      <p id="updateLine" style="font-size:12px;color:#8e8e93">上次检查：— · 当前 v… · 最新 v…</p>
+      <button id="btnCheckUpdate" class="btnGhost">检查更新</button>
+    </div>
+  </section>
 </main>
-
+<nav id="tabBar">
+  <button class="tab" data-tab="sms"><span class="tabIcon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.04 2 11c0 2.76 1.36 5.22 3.5 6.86L4 22l4.3-2.15c1.17.35 2.4.55 3.7.55 5.52 0 10-4.04 10-9S17.52 2 12 2z"/></svg></span><span>短信息</span><span class="tabBadge" id="smsBadge" style="display:none">0</span></button>
+  <button class="tab" data-tab="recents"><span class="tabIcon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span>最近通话</span></button>
+  <button class="tab active" data-tab="dial"><span class="tabIcon"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="5" r="1.9"/><circle cx="12" cy="5" r="1.9"/><circle cx="19" cy="5" r="1.9"/><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/><circle cx="5" cy="19" r="1.9"/><circle cx="12" cy="19" r="1.9"/><circle cx="19" cy="19" r="1.9"/></svg></span><span>拨号键盘</span></button>
+  <button class="tab" data-tab="contacts"><span class="tabIcon"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.2 3.6-6.5 8-6.5s8 2.3 8 6.5z"/></svg></span><span>通讯录</span></button>
+  <button class="tab" data-tab="more"><span class="tabIcon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="8" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg></span><span>更多</span></button>
+</nav>
 <script>
 (function(){
   var host = window.location.hostname;
@@ -1878,6 +1975,14 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   var diagLineEl = document.getElementById('wsDiagLine');
   function setStatus(t){ statusEl.textContent = t; }
   function setDiag(t){ if (diagLineEl) diagLineEl.textContent = t; }
+  function setRegState(ok){
+    var dot = document.getElementById('regDot'), txt = document.getElementById('regText');
+    if (dot) dot.className = 'dot' + (ok ? ' on' : '');
+    if (txt) txt.textContent = ok ? '已注册' : '未注册';
+  }
+  function esc(s){
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
   // v1.1.8：远端声音。以前页面根本没有 <audio>，JsSIP 收到远端 RTP
   // 流也没地方放——*43 的回声其实回来了，浏览器就是不放出来，所以
   // “通话中：*43”却一点声音没有。现在把远端流挂到 <audio> 上播出来。
@@ -1886,6 +1991,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   // 公开的 RTCPeerConnection（JsSIP 源码里的 getter），通话建好时
   // session 还会发一个 peerconnection 事件。
   var remoteAudioEl = document.getElementById('remoteAudio');
+  var remoteStreamFlowing = false; // v1.2.0：远端流一到，说明真音频来了，本地回铃音就停
   function playRemoteAudio(){
     if (!remoteAudioEl) return;
     try {
@@ -1895,6 +2001,8 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   }
   function attachRemoteStream(stream){
     if (!stream || !remoteAudioEl) return;
+    remoteStreamFlowing = true;
+    stopRingback(); // v1.2.0：远端真音频到了（早期媒体里的真回铃音，或接通后的语音），本地回铃音停掉，不重音
     try { remoteAudioEl.srcObject = stream; } catch (e) { return; }
     playRemoteAudio();
   }
@@ -1942,6 +2050,136 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
       sess.on('confirmed', function(){ attach(); playRemoteAudio(); });
     } catch (e) {}
   }
+  // ---- 本地回铃音 / 忙音（v1.2.0）----
+  // 真根因：网关只回 180 Ringing 且不带 SDP（无早期媒体），甚至可能什么
+  // 都不回直到接通——Asterisk 没有音频可传给主叫，网页电话只能干等到对方
+  // 开口才有声音。SIP 话机收到 180 本来就该自己出回铃音，浏览器不会，得
+  // 页面自己播。拨号规则里外呼 Dial 也加了 r（v1.2.0），Asterisk 在 Dial
+  // 一开始就给主叫发 180，这样 progress 事件一定到，本地音一定响。
+  // 中国回铃音：450Hz 单音，1 秒响、4 秒停；忙音：450Hz，0.35 秒响、0.35 秒停。
+  var audioCtx = null;
+  function ensureAudio(){
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (e) {}
+    return audioCtx;
+  }
+  var ringOsc = null, ringGain = null, ringTimer = null;
+  function startRingback(){
+    try {
+      if (ringOsc) return; // 已经在响
+      var ctx = ensureAudio();
+      if (!ctx) return;
+      ringOsc = ctx.createOscillator(); ringOsc.type = 'sine'; ringOsc.frequency.value = 450;
+      ringGain = ctx.createGain(); ringGain.gain.value = 0;
+      ringOsc.connect(ringGain); ringGain.connect(ctx.destination); ringOsc.start();
+      var cycle = function(){
+        if (!ringOsc) return;
+        ringGain.gain.setTargetAtTime(0.35, ctx.currentTime, 0.05); // 响 1 秒
+        ringTimer = setTimeout(function(){
+          if (!ringOsc) return;
+          ringGain.gain.setTargetAtTime(0, ctx.currentTime, 0.05); // 停 4 秒
+          ringTimer = setTimeout(cycle, 4000);
+        }, 1000);
+      };
+      cycle();
+    } catch (e) {}
+  }
+  function stopRingback(){
+    if (ringTimer) { clearTimeout(ringTimer); ringTimer = null; }
+    try { if (ringOsc) { ringOsc.stop(); ringOsc.disconnect(); } } catch (e) {}
+    ringOsc = null; ringGain = null;
+  }
+  var busyOsc = null, busyGain = null, busyTimer = null, busyStopTimer = null;
+  function playBusyTone(){
+    try {
+      var ctx = ensureAudio();
+      if (!ctx) return;
+      stopBusyTone();
+      busyOsc = ctx.createOscillator(); busyOsc.type = 'sine'; busyOsc.frequency.value = 450;
+      busyGain = ctx.createGain(); busyGain.gain.value = 0;
+      busyOsc.connect(busyGain); busyGain.connect(ctx.destination); busyOsc.start();
+      var on = false;
+      var tick = function(){
+        if (!busyOsc) return;
+        on = !on;
+        busyGain.gain.setTargetAtTime(on ? 0.35 : 0, ctx.currentTime, 0.02);
+        busyTimer = setTimeout(tick, 350);
+      };
+      tick();
+      busyStopTimer = setTimeout(stopBusyTone, 3000); // 响 3 秒就停
+    } catch (e) {}
+  }
+  function stopBusyTone(){
+    if (busyTimer) { clearTimeout(busyTimer); busyTimer = null; }
+    if (busyStopTimer) { clearTimeout(busyStopTimer); busyStopTimer = null; }
+    try { if (busyOsc) { busyOsc.stop(); busyOsc.disconnect(); } } catch (e) {}
+    busyOsc = null; busyGain = null;
+  }
+  // ---- 通话状态机（v1.2.0）----
+  var callState = 'idle'; // idle | calling | ringing | active
+  var callDir = null, callNum = '', callStartedAt = 0, callConfirmedAt = 0, callLogged = false;
+  var ringWatchdog = null, callTimerInt = null, showPadDuringCall = false, muted = false;
+  var currentTab = 'dial';
+  var padEl = document.getElementById('pad');
+  var btnCallEl = document.getElementById('btnCall');
+  var btnHangEl = document.getElementById('btnHang');
+  var callActionsEl = document.getElementById('callActions');
+  var callTimerEl = document.getElementById('callTimer');
+  var dialHintEl = document.getElementById('dialHint');
+  var backspaceEl = document.getElementById('btnBackspace');
+  function fmtDur(sec){
+    sec = sec || 0;
+    var m = Math.floor(sec / 60), s = sec % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  function startCallTimer(){
+    stopCallTimer();
+    var tick = function(){
+      var el = callConfirmedAt ? Math.max(0, Math.round((Date.now() - callConfirmedAt) / 1000)) : 0;
+      if (callTimerEl) callTimerEl.textContent = fmtDur(el);
+      var pill = document.getElementById('callPillTimer'); if (pill) pill.textContent = fmtDur(el);
+    };
+    tick(); callTimerInt = setInterval(tick, 1000);
+  }
+  function stopCallTimer(){ if (callTimerInt) { clearInterval(callTimerInt); callTimerInt = null; } }
+  function updateCallPill(){
+    var pill = document.getElementById('callPill');
+    if (!pill) return;
+    pill.style.display = (callState !== 'idle' && currentTab !== 'dial') ? '' : 'none';
+  }
+  function renderCallUI(){
+    var inCall = (callState !== 'idle');
+    padEl.style.display = inCall ? (showPadDuringCall ? 'grid' : 'none') : 'grid';
+    btnCallEl.style.display = inCall ? 'none' : '';
+    btnHangEl.style.display = inCall ? '' : 'none';
+    callActionsEl.style.display = inCall ? 'flex' : 'none';
+    callTimerEl.style.display = (callState === 'active') ? 'block' : 'none';
+    dialHintEl.style.display = inCall ? 'none' : 'block';
+    backspaceEl.style.display = inCall ? 'none' : '';
+    var muteBtn = document.getElementById('btnMute');
+    if (muteBtn) { muteBtn.textContent = muted ? '取消静音' : '静音'; muteBtn.className = muted ? 'on' : ''; }
+    updateCallPill();
+  }
+  function resetCallState(){
+    callState = 'idle'; callDir = null; callNum = '';
+    callStartedAt = 0; callConfirmedAt = 0; callLogged = false;
+    showPadDuringCall = false; muted = false; remoteStreamFlowing = false;
+    stopRingback(); stopCallTimer();
+    if (ringWatchdog) { clearTimeout(ringWatchdog); ringWatchdog = null; }
+    renderCallUI();
+  }
+  function logCall(result){
+    if (callLogged) return; callLogged = true;
+    try {
+      var list = JSON.parse(localStorage.getItem('gsm2sip_calls') || '[]');
+      var dur = (result === 'answered' && callConfirmedAt) ? Math.max(0, Math.round((Date.now() - callConfirmedAt) / 1000)) : 0;
+      list.unshift({ num: callNum || '', dir: callDir || 'out', at: new Date().toISOString(), dur: dur, result: result });
+      localStorage.setItem('gsm2sip_calls', JSON.stringify(list.slice(0, 50)));
+    } catch (e) {}
+    renderHistory();
+  }
   function register(){
     if (typeof JsSIP === 'undefined') { setStatus('JsSIP 没加载出来，检查网络后刷新'); return; }
     // v1.1.5：密码还是占位符说明控制台没注进密码（安装脚本顺序 bug 的
@@ -1969,6 +2207,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     ua.on('registered', function(){
       setStatus('已注册（分机 101）');
       setDiag('WS 地址：' + wsUrl + ' · 已注册');
+      setRegState(true);
     });
     ua.on('registrationFailed', function(e){
       // v1.1.5：以前这里只显示笼统的一句话，403（密码错）和连不上 WS
@@ -1984,43 +2223,105 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
       if (!code && cause) detail += ' —— WS/WSS 没连上，看下面“诊断”里的握手结果';
       setStatus(detail);
       setDiag('WS 地址：' + wsUrl + ' · ' + detail);
+      setRegState(false);
       console.log('网页电话注册失败：' + detail + '；WS 地址：' + wsUrl);
     });
     ua.on('connected', function(){ console.log('网页电话：UA 已连接'); });
     ua.on('disconnected', function(e){
       console.log('网页电话：UA 断开，原因：' + ((e && e.cause) || ''));
       setDiag('WS 地址：' + wsUrl + ' · 连接断开：' + ((e && e.cause) || ''));
+      setRegState(false);
     });
     ua.on('newRTCSession', function(e){
       session = e.session;
       wireRemoteAudio(session); // 来电/去电都接远端声音（v1.1.8，没接就没声音）
       if (e.originator === 'remote') {
-        setStatus('来电：' + (session.remote_identity && session.remote_identity.uri));
-        session.answer({ mediaConstraints: { audio: true, video: false } });
+        // 来电：原样自动接听（v1.1.8 起的行为，不改），只把界面切到通话态。
+        callDir = 'in';
+        var from = '';
+        try { from = (session.remote_identity && session.remote_identity.uri && session.remote_identity.uri.user) || ''; } catch (err) {}
+        callNum = from || '未知号码';
+        callStartedAt = Date.now(); callConfirmedAt = 0; callLogged = false;
+        remoteStreamFlowing = false; showPadDuringCall = false; muted = false;
+        callState = 'ringing'; renderCallUI();
+        setStatus('来电：' + callNum);
+        switchTab('dial');
+        try { session.answer({ mediaConstraints: { audio: true, video: false } }); } catch (err) {}
+        session.on('confirmed', function(){
+          stopRingback();
+          callConfirmedAt = Date.now();
+          callState = 'active'; renderCallUI();
+          setStatus('通话中：' + callNum);
+          playRemoteAudio(); startCallTimer();
+        });
+        session.on('ended', function(){
+          stopRingback(); stopCallTimer();
+          logCall(callConfirmedAt ? 'answered' : 'missed');
+          resetCallState();
+          setStatus('已注册（分机 101）');
+        });
+        session.on('failed', function(ev){ failCall(ev, callNum); });
       }
-      session.on('ended', function(){ setStatus('已注册（分机 101）'); });
-      session.on('failed', failCall);
+      // 去电的 ended/failed 由拨打按钮那边接（JsSIP 的 failed 事件不带
+      // ended——源码里 _failed 只发 failed，不发 ended，所以两边不会重复记一条通话）。
     });
     ua.start();
     setStatus('正在注册…');
   }
-  // 拨号盘
-  var keys = ['1','2','3','4','5','6','7','8','9','*','0','#'];
-  var pad = document.getElementById('pad');
-  keys.forEach(function(k){
+  // 拨号盘（v1.2.0：iOS 样式，数字 + 字母，长按 0 出 +）
+  var KEYS = [
+    { k: '1', s: '' }, { k: '2', s: 'ABC' }, { k: '3', s: 'DEF' },
+    { k: '4', s: 'GHI' }, { k: '5', s: 'JKL' }, { k: '6', s: 'MNO' },
+    { k: '7', s: 'PQRS' }, { k: '8', s: 'TUV' }, { k: '9', s: 'WXYZ' },
+    { k: '*', s: '' }, { k: '0', s: '+' }, { k: '#', s: '' }
+  ];
+  KEYS.forEach(function(key){
     var b = document.createElement('button');
-    b.textContent = k;
-    b.onclick = function(){
-      document.getElementById('dialNum').value += k;
-      if (session) { try { session.sendDTMF(k); } catch(e){} }
-    };
-    pad.appendChild(b);
+    b.type = 'button';
+    var d = document.createElement('span'); d.className = 'd'; d.textContent = key.k;
+    b.appendChild(d);
+    if (key.s) { var s = document.createElement('span'); s.className = 's'; s.textContent = key.s; b.appendChild(s); }
+    var lpTimer = null, lpFired = false;
+    function tap(){
+      if (callState !== 'idle' && session) { try { session.sendDTMF(key.k); } catch(e){} }
+      else { document.getElementById('dialNum').value += key.k; }
+    }
+    b.addEventListener('pointerdown', function(){
+      lpFired = false;
+      if (key.k === '0' && callState === 'idle') {
+        lpTimer = setTimeout(function(){
+          lpFired = true;
+          document.getElementById('dialNum').value += '+'; // 长按 0 输入 +（iOS 做法）
+        }, 600);
+      }
+    });
+    b.addEventListener('pointerup', function(){
+      if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+    });
+    b.addEventListener('pointerleave', function(){
+      if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+    });
+    b.addEventListener('click', function(){ if (!lpFired) tap(); });
+    padEl.appendChild(b);
   });
-  // 拨打：+ 按钮
-  var plus = document.createElement('button');
-  plus.textContent = '+';
-  plus.onclick = function(){ document.getElementById('dialNum').value += '+'; };
-  pad.appendChild(plus);
+  // 退格：点一下删一位，长按清空
+  var bsTimer = null, bsLong = false;
+  backspaceEl.addEventListener('pointerdown', function(){
+    bsLong = false;
+    bsTimer = setTimeout(function(){
+      bsLong = true;
+      document.getElementById('dialNum').value = '';
+    }, 600);
+  });
+  backspaceEl.addEventListener('pointerup', function(){
+    if (bsTimer) { clearTimeout(bsTimer); bsTimer = null; }
+  });
+  backspaceEl.addEventListener('pointerleave', function(){
+    if (bsTimer) { clearTimeout(bsTimer); bsTimer = null; }
+  });
+  backspaceEl.addEventListener('click', function(){
+    if (!bsLong) { var el = document.getElementById('dialNum'); el.value = el.value.slice(0, -1); }
+  });
   // v1.1.7：拨号目标。以前这里不管拨什么都加 +86，拨 *43 就变成了
   // +86*43——拨号规则里没有这个分机（_+86X. 要求 +86 后面是数字，*
   // 不是数字），Asterisk 直接回 404，页面只显示“呼叫失败”。Linphone
@@ -2065,6 +2366,9 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
     if (code === 404) d += ' —— 服务器上没有这个号码/分机，检查拨的号码对不对';
     else if (code === 488) d += ' —— 媒体协商失败（编码或加密对不上），看诊断里的 DTLS 一行';
     else if (code === 403) d += ' —— 服务器拒绝了这次呼叫';
+    else if (code === 486) d += ' —— 对方正忙'; // v1.2.0：忙音文案
+    else if (code === 480) d += ' —— 对方暂时无法接通'; // v1.2.0
+    else if (code === 408) d += ' —— 无人接听（对方60秒没接）'; // v1.2.0：只认 408 应答；裸 cause 没应答还是“没收到服务器回音”
     else if (cause === 'User Denied Media Access') d += ' —— 麦克风没授权：点浏览器地址栏的麦克风图标，允许后再拨';
     else if (cause === 'WebRTC Error') d += ' —— 浏览器 WebRTC 出错（没麦克风设备也会报这个）';
     else if (!code && cause) d += ' —— 没收到服务器回音，可能是网络或 WS 断了';
@@ -2072,11 +2376,19 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   }
   function failCall(e, target){
     var d = callFailedDetail(e);
-    setStatus(d);
+    var resp = (e && (e.response || e.message)) || {};
+    var code = resp.status_code || '';
+    // v1.2.0：对方正忙 / 暂时无法接通 / 无人接听时，播 3 秒忙音——
+    // 以前只显示一行字，用户听不到任何提示，分不清是忙还是没人接。
+    if (code === 486 || code === 480 || code === 408) playBusyTone();
+    logCall(code === 486 ? 'busy' : (code === 408 ? 'noanswer' : 'failed'));
     reportCallError(d, target);
     console.log('网页电话呼叫失败：' + d);
+    resetCallState();
+    setStatus(d); // 失败原因留着，别被 reset 盖掉
   }
   document.getElementById('btnCall').onclick = function(){
+    ensureAudio(); // 手势里解锁音频，后面播本地回铃音才出得来声
     var num = document.getElementById('dialNum').value.trim();
     if (!num) { alert('先输入号码'); return; }
     if (!ua || !ua.isRegistered()) { alert('先点“重新注册”，等状态变“已注册”'); return; }
@@ -2100,30 +2412,204 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
       return;
     }
     wireRemoteAudio(session);
+    callDir = 'out'; callNum = target;
+    callStartedAt = Date.now(); callConfirmedAt = 0; callLogged = false;
+    remoteStreamFlowing = false; showPadDuringCall = false; muted = false;
+    callState = 'calling'; renderCallUI();
     setStatus('正在呼叫 ' + target + ' …');
-    session.on('progress', function(){ setStatus('振铃中…'); });
-    session.on('confirmed', function(){ setStatus('通话中：' + target); playRemoteAudio(); });
-    session.on('ended', function(){ setStatus('已注册（分机 101）'); });
+    // v1.2.0：看门狗——网关要是什么信令都不回（不回 180 也不接通），
+    // 3 秒后也播本地回铃音，别让用户对着一片静音干等。
+    if (ringWatchdog) clearTimeout(ringWatchdog);
+    ringWatchdog = setTimeout(function(){
+      if (callState === 'calling' && !remoteStreamFlowing) startRingback();
+    }, 3000);
+    session.on('progress', function(){
+      callState = 'ringing'; renderCallUI();
+      setStatus('振铃中…');
+      if (ringWatchdog) { clearTimeout(ringWatchdog); ringWatchdog = null; }
+      // v1.2.0：收到 180/183 就播本地回铃音（SIP 话机收到 180 本来就该
+      // 自己出回铃音，浏览器不会，得页面自己播）；远端真音频已经到了就别播。
+      if (!remoteStreamFlowing) startRingback();
+    });
+    session.on('confirmed', function(){
+      stopRingback();
+      if (ringWatchdog) { clearTimeout(ringWatchdog); ringWatchdog = null; }
+      callConfirmedAt = Date.now();
+      callState = 'active'; renderCallUI();
+      setStatus('通话中：' + target);
+      playRemoteAudio(); startCallTimer();
+    });
+    session.on('ended', function(){
+      stopRingback(); stopCallTimer();
+      if (ringWatchdog) { clearTimeout(ringWatchdog); ringWatchdog = null; }
+      logCall(callConfirmedAt ? 'answered' : 'cancelled');
+      resetCallState();
+      setStatus('已注册（分机 101）');
+    });
     session.on('failed', function(e){ failCall(e, target); });
     session.on('getusermediafailed', function(err){
       var d = '呼叫失败：麦克风没授权或没麦克风设备（' + ((err && err.name) || '') + '），点浏览器地址栏的麦克风图标允许后再拨';
       setStatus(d);
       reportCallError(d, target);
+      resetCallState();
+      setStatus(d);
     });
   };
   document.getElementById('btnHang').onclick = function(){
     if (session) { try { session.terminate(); } catch(e){} }
   };
   document.getElementById('btnReg').onclick = register;
+  document.getElementById('btnRegMore').onclick = register;
+  // 通话中操作：静音 / 拨号键盘（DTMF） / 通讯录
+  document.getElementById('btnMute').onclick = function(){
+    muted = !muted;
+    if (session) {
+      try { if (muted) session.mute({ audio: true }); else session.unmute({ audio: true }); } catch (e) {}
+    }
+    renderCallUI();
+  };
+  document.getElementById('btnShowPad').onclick = function(){
+    showPadDuringCall = !showPadDuringCall;
+    document.getElementById('btnShowPad').textContent = showPadDuringCall ? '收起键盘' : '拨号键盘';
+    renderCallUI();
+  };
+  document.getElementById('btnCallContacts').onclick = function(){ switchTab('contacts'); };
+  document.getElementById('callPill').onclick = function(){ switchTab('dial'); };
+  // ---- 标签页切换（v1.2.0）----
+  function switchTab(name){
+    currentTab = name;
+    var tabs = document.querySelectorAll('#tabBar .tab');
+    for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === name);
+    var views = document.querySelectorAll('main .view');
+    for (var j = 0; j < views.length; j++) views[j].classList.toggle('active', views[j].id === 'view-' + name);
+    if (name === 'sms') loadSms(); // 打开短信页就标已读，角标清掉
+    if (name === 'recents') renderHistory();
+    if (name === 'contacts') renderContacts();
+    if (name === 'dial') renderCallUI();
+    updateCallPill();
+  }
+  var tabBtns = document.querySelectorAll('#tabBar .tab');
+  for (var ti = 0; ti < tabBtns.length; ti++) {
+    tabBtns[ti].addEventListener('click', function(){
+      switchTab(this.getAttribute('data-tab'));
+    });
+  }
+  // ---- 最近通话（v1.2.0：存在本机 localStorage，最多 50 条）----
+  function renderHistory(){
+    var el = document.getElementById('callHistory');
+    var list = [];
+    try { list = JSON.parse(localStorage.getItem('gsm2sip_calls') || '[]'); } catch (e) {}
+    if (!list.length) { el.innerHTML = '<p style="color:#8e8e93">还没有通话记录</p>'; return; }
+    el.innerHTML = list.map(function(c){
+      var t = '';
+      try { t = new Date(c.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); } catch (e) { t = c.at || ''; }
+      var res = c.result === 'answered' ? '已接通 ' + fmtDur(c.dur || 0)
+        : c.result === 'busy' ? '对方正忙'
+        : c.result === 'noanswer' ? '无人接听'
+        : c.result === 'missed' ? '未接来电'
+        : c.result === 'cancelled' ? '已取消' : '呼叫失败';
+      var dir = c.dir === 'in' ? '来电' : '去电';
+      return '<div class="row" data-num="' + esc(c.num || '') + '"><div style="flex:1"><b>' + esc(c.num || '未知') + '</b><br><small>' + dir + ' · ' + esc(t) + ' · ' + res + '</small></div></div>';
+    }).join('');
+    var rows = el.querySelectorAll('.row');
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].addEventListener('click', function(){
+        document.getElementById('dialNum').value = this.getAttribute('data-num') || '';
+        switchTab('dial');
+      });
+    }
+  }
+  document.getElementById('btnClearHistory').onclick = function(){
+    try { localStorage.removeItem('gsm2sip_calls'); } catch (e) {}
+    renderHistory();
+  };
+  // ---- 通讯录（v1.2.0：存在本机 localStorage）----
+  function getContacts(){
+    try { return JSON.parse(localStorage.getItem('gsm2sip_contacts') || '[]'); } catch (e) { return []; }
+  }
+  function saveContacts(list){
+    try { localStorage.setItem('gsm2sip_contacts', JSON.stringify(list)); } catch (e) {}
+  }
+  function renderContacts(){
+    var el = document.getElementById('contactList');
+    var list = getContacts();
+    if (!list.length) { el.innerHTML = '<p style="color:#8e8e93">通讯录是空的，上面添加联系人</p>'; return; }
+    el.innerHTML = list.map(function(c, idx){
+      return '<div class="row" data-idx="' + idx + '"><div style="flex:1"><b>' + esc(c.name || c.num) + '</b><br><small>' + esc(c.num) + '</small></div>' +
+        '<button class="btnPrimary btnCallContact" data-idx="' + idx + '">拨打</button>' +
+        '<button class="btnGhost btnDelContact" data-idx="' + idx + '">删除</button></div>';
+    }).join('');
+    var rows = el.querySelectorAll('.row');
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].addEventListener('click', function(ev){
+        if (ev.target.className.indexOf('btnCallContact') >= 0 || ev.target.className.indexOf('btnDelContact') >= 0) return;
+        var c = getContacts()[parseInt(this.getAttribute('data-idx'), 10)];
+        if (c) { document.getElementById('dialNum').value = c.num; switchTab('dial'); }
+      });
+    }
+    var callBtns = el.querySelectorAll('.btnCallContact');
+    for (var j = 0; j < callBtns.length; j++) {
+      callBtns[j].addEventListener('click', function(){
+        var c = getContacts()[parseInt(this.getAttribute('data-idx'), 10)];
+        if (c) {
+          document.getElementById('dialNum').value = c.num;
+          switchTab('dial');
+          document.getElementById('btnCall').click();
+        }
+      });
+    }
+    var delBtns = el.querySelectorAll('.btnDelContact');
+    for (var k = 0; k < delBtns.length; k++) {
+      delBtns[k].addEventListener('click', function(){
+        var list2 = getContacts();
+        list2.splice(parseInt(this.getAttribute('data-idx'), 10), 1);
+        saveContacts(list2);
+        renderContacts();
+      });
+    }
+  }
+  document.getElementById('btnAddContact').onclick = function(){
+    var name = document.getElementById('contactName').value.trim();
+    var num = document.getElementById('contactNum').value.trim();
+    if (!num) { alert('先填号码'); return; }
+    var list = getContacts();
+    list.unshift({ name: name || num, num: num });
+    saveContacts(list.slice(0, 200));
+    document.getElementById('contactName').value = '';
+    document.getElementById('contactNum').value = '';
+    renderContacts();
+  };
   // 短信
+  function updateSmsBadge(n){
+    var b = document.getElementById('smsBadge');
+    if (!b) return;
+    if (n > 0) { b.style.display = 'flex'; b.textContent = n > 99 ? '99+' : String(n); }
+    else b.style.display = 'none';
+  }
   function loadSms(){
     fetch(API_BASE + '/api/sms/inbox').then(function(r){ return r.json(); }).then(function(list){
       var el = document.getElementById('smsList');
-      if (!list || !list.length) { el.innerHTML = '<p style="color:#888">收件箱是空的</p>'; return; }
+      if (!list || !list.length) { el.innerHTML = '<p style="color:#8e8e93">收件箱是空的</p>'; updateSmsBadge(0); return; }
       el.innerHTML = list.slice().reverse().map(function(m){
         var t = (m.time || '').replace('T',' ').replace('Z','');
         return '<div class="sms"><b>' + (m.from || '') + '</b> <small>' + t + '</small><br>' + (m.body || '') + '</div>';
       }).join('');
+      // v1.2.0：未读角标——第一次打开页面时，已有的短信都算已读（不然旧短信
+      // 全算未读，角标一上来就是几十）；之后新到的才计数。打开短信页就标已读。
+      var rawSeen = null;
+      try { rawSeen = localStorage.getItem('gsm2sip_sms_seen'); } catch (e) {}
+      if (rawSeen === null) {
+        try { localStorage.setItem('gsm2sip_sms_seen', String(list.length)); } catch (e) {}
+        updateSmsBadge(0);
+        return;
+      }
+      var seen = parseInt(rawSeen, 10) || 0;
+      if (currentTab === 'sms') {
+        try { localStorage.setItem('gsm2sip_sms_seen', String(list.length)); } catch (e) {}
+        updateSmsBadge(0);
+      } else {
+        updateSmsBadge(Math.max(0, list.length - seen));
+      }
     });
   }
   document.getElementById('btnSendSms').onclick = function(){
@@ -2216,6 +2702,7 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   setTimeout(loadDiag, 2000);  // 打开页面 2 秒后自动查一次，不用点
   loadSms();
   setInterval(loadSms, 15000);
+  renderCallUI();
   register();
 })();
 // ---- 全自动更新（v1.1.3 起）：推送到 GitHub，控制台自己检测到就倒计时
@@ -2235,7 +2722,10 @@ pre{background:#111;color:#0f0;padding:10px;border-radius:8px;overflow:auto;max-
   function loadVer(){
     fetch(API_BASE + '/api/version').then(function(r){ return r.json(); }).then(function(j){
       document.getElementById('verBadge').textContent = 'v' + (j.version || '');
-      setLine(j.version, j.version, null);
+      // v1.2.0：这里以前还调 setLine 把“上次检查”写回空，盖掉了 checkUpdate
+      // 刚查到的真实时间——/api/version 只返回版本号，它回得比
+      // /api/update/check 快，所以行尾永远是 —。现在只写版本号徽章，
+      // 时间只由 checkUpdate 写。
     }).catch(function(){});
   }
   function stopCountdown(){
