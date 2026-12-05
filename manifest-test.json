@@ -1,0 +1,1 @@
+{"app":"gongfu-zhu","notes":"v2.25.0（測試通道）：訂單/菜單/密碼原子寫入+失敗回滾、損壞資料直接停機保護、每日備份留14份、購物車草稿+防重送、訂單/商品搜尋、統計週月+CSV匯出、可改訂單內容、密碼最少8字+一次性設定碼","sha256":"be748c4d8bcaa04173bad51bd10499f75f7cf410eec2411671d680d8db668044","version":"2.25.0","zipUrl":"https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gongfu-zhu-deploy-v2.25.zip"}
