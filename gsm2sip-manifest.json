@@ -1,1 +1,7 @@
-{"app":"gsm2sip-dashboard","notes":"云手机 v1.2.16：进短信对话时底部 5 个导航图标自动隐藏（返回或切页恢复），回复框贴到最底部，消息区留白和顶栏分隔线优化；发出去的气泡仍是蓝色。其他功能不变：云手机状态卡、诊断/日志分组、更多页分组、手动确认更新。上线前提：手机和服务器之间要先通 ADB——Tailscale 连通 + 手机上跑过 adb tcpip 5555（重启后要重跑）。","sha256":"bccd576f1aa3efb8900fc8c5a42d6b887847eb6b2f9b20a4229c7429fe7b228b","version":"1.2.16","zipUrl":"https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.16.zip"}
+{
+  "app": "gsm2sip-dashboard",
+  "version": "1.2.17",
+  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.17.zip",
+  "sha256": "bb9bb2161c2d989b58649a957093d05c0d5ba8a6227e3a5cce28eb8033db5832",
+  "notes": "五页一次优化：短信会话改全屏面板，发送气泡改绿色，发送按钮改圆形上箭头，输入框单行自适应，新增短信搜索/仅未读/草稿保存/长按操作/隐藏会话；拨号页新增拨出线路提示和复制粘贴号码；最近通话分组折叠加未接筛选；通讯录搜索加编辑；更多页分区折叠加复制按钮。保留：云手机状态卡、诊断/日志分组、更多页分组、手动确认更新。上线前提：手机和服务器之间要先通 ADB——Tailscale 连通 + 手机上跑过 adb tcpip 5555（重启后要重跑）。"
+}
