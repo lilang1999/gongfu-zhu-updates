@@ -1,7 +1,1 @@
-{
-  "app": "gsm2sip-dashboard",
-  "version": "1.2.19",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.19.zip",
-  "sha256": "71c972b5c8dddc8c31fa30ac33d1a783a0f4ddcb95fa7853bfdf2ceb8491fed7",
-  "notes": "更多页改原生设置式导航（远程屏幕/SIM卡管理/设备状态/诊断与日志/连接设置/软件更新分页打开，带返回），SIM卡管理页可切换拨出线路，短信加草稿标记、搜索定位到消息、快捷拨号、同人连续气泡收紧，发送加90秒超时，通话记录可按线路筛选，更新提示改页面内反馈，通话或发短信时不更新。保留：云手机状态卡、诊断/日志分组、手动确认更新。上线前提：手机和服务器之间要先通 ADB——Tailscale 连通 + 手机上跑过 adb tcpip 5555（重启后要重跑）。"
-}
+{"app":"gsm2sip-dashboard","notes":"网关 v1.2.20：短信列表、拨号键盘、最近通话、通讯录、更多五个主页面全局精修（统一视觉风格、圆角图标按钮、头像配色、滚动位置记忆、联系人未保存修改提醒、通话期间禁止重新注册、更新失败不再自动刷新），短信对话布局不动。保留双卡、语音、短信、云手机、手动确认更新。","sha256":"04f909fe2a51e57084a4713223b513ab2ad134a454a0353a1e4482c4c9a82175","version":"1.2.20","zipUrl":"https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.20.zip"}
