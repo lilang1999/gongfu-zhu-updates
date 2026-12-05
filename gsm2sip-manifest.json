@@ -1,7 +1,1 @@
-{
-  "app": "gsm2sip-dashboard",
-  "version": "1.2.12",
-  "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.12.zip",
-  "sha256": "81c02c5887ed130b8573bd356e54b4aa7d81ec8c9c15c4e1d1fc4fe67cbda211",
-  "notes": "云手机上线（v1.2.12）：'更多'页顶部多了 GT5 云手机状态卡，显示 ADB 已连接/未连接、在线/离线、IP 和两张卡的号码；点卡片中间的电源键进屏幕（ADB 没通时会提示先在手机上跑 adb tcpip 5555 并确认 Tailscale 已连通，不会假装开机）。诊断区按连接/注册与密码/通话/短信/Asterisk 日志分组折叠显示，顶部有最近关键事件摘要（上次呼叫失败、最近短信收发、三路注册状态），原来诊断不显示的问题也修好了。'更多'页按云手机/状态/诊断/日志/更新/连接设置分组排序。更新还是手动确认（v1.2.11 不变）：点了'立即更新'才装。来电/去电界面布局、短信列表样式都没动。上线前提：手机和服务器之间要先通 ADB——Tailscale 连通 + 手机上跑过 adb tcpip 5555（重启后要重跑）。"
-}
+{"app": "gsm2sip-dashboard", "notes": "云手机 v1.2.13：短信页改成类似 iOS 的深色短信界面（圆形头像、未读红点、SIM1/SIM2 标签、同一号码合并为对话、气泡式查看与回复）；通话页布局修复（独立通话布局、号码与状态不再重叠、挂断与静音/拨号键盘/通讯录按钮带图标）。其他功能不变：云手机状态卡、诊断/日志分组、更多页分组、手动确认更新。上线前提：手机和服务器之间要先通 ADB——Tailscale 连通 + 手机上跑过 adb tcpip 5555（重启后要重跑）。", "sha256": "eff6b54bf12b0f727ff875d6c71276c784d96126951cd51c6a12ff3cc63eae89", "version": "1.2.13", "zipUrl": "https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/gsm2sip-deploy-v1.2.13.zip"}
