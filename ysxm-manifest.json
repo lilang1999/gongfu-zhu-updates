@@ -1,1 +1,1 @@
-{"app":"ysxm","notes":"v1.2.12：商家後台精簡頂欄、分離菜品供應／編輯／新增、設定分類與操作回饋，保留原營業規則。","sha256":"1db9da063c52bac140c4ff180dd5f280ddb77a6f6e4ffd4c426283371fc0395e","version":"1.2.12","zipUrl":"https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/ysxm-deploy-v1.2.12.zip"}
+{"app":"ysxm","notes":"v1.2.14：顧客結帳、數量控制、取餐及外帶用品選擇、送單與憑證按鍵精修，改善操作狀態及錯誤提示。","sha256":"1909ca623f1c4ba06baf166d1ce7a4acd0287bf9afed762150952e1534ec7098","version":"1.2.14","zipUrl":"https://cdn.jsdelivr.net/gh/lilang1999/gongfu-zhu-updates@main/ysxm-deploy-v1.2.14.zip"}
